@@ -27,11 +27,12 @@ Rust 生态里同类项目（Pumpkin、Valence、Feather）**全部是服务端*
 | `mcproto` 协议核心（VarInt / String / UShort / 帧 / 游标） | ✅ 编译通过，11 组编码表用例全过 |
 | `mcping` 探活 CLI | ✅ 仓颉产物**真实运行**，连真实服务器返回 JSON |
 | `mcproto` inflate（自研 zlib 解压） | ✅ 13 组差分用例全过（stored / 固定 / 动态 Huffman / 高熵 / adler32 校验） |
+| `mcproto` NBT 读写 | ✅ 往返逐字节一致（12 种 tag / 极值 / 50 层嵌套 / 畸形数据拦截） |
 | 仓颉 exe 在本机运行 | ✅ 升级 1.2.1 后修复（此前 1.0.5 启动即 `rc=139`） |
 | `cjpm` 包管理 / 构建 | ✅ 1.2.1 已可用，`cjpm build` 通过 |
-| cjpm 工程（含路径依赖） | ✅ `mcproto` 与 `tools/mcping` 均可 `cjpm build` |
+| cjpm 工程（含路径依赖） | ✅ `mcproto` / `mcping` / `zlibcheck` / `nbtcheck` 均可 `cjpm build` |
 | **ohos（鸿蒙）目标编译** | ❌ 装的是纯 Windows 包，缺 `modules\linux_ohos_aarch64_cjnative` |
-| NBT / Paletted Container | ⬜ 待做（M1） |
+| Paletted Container（区块方块存储） | ⬜ 待做（M1） |
 | 离线登录进服 | ⬜ 待做（M1） |
 
 剩余阻塞与修复路径见 [`docs/02-工具链现状与修复.md`](docs/02-工具链现状与修复.md)。
@@ -49,12 +50,13 @@ bash scripts/build.sh
 默认找 `E:/Cangjie`，可用 `CANGJIE_HOME` 覆盖。脚本用 `cjc` 直接编译；
 也可以用 `cd mcproto && cjpm build`（1.2.1 起 `cjpm` 可用）。
 
-### 三套测试
+### 四套测试
 
 ```bash
 python tests/run_m0_check.py        # 协议逻辑（纯 Python 等价实现，不依赖仓颉）
 python tests/run_cangjie_e2e.py     # 仓颉产物端到端（跑真的 mcping.exe）；加 --real 连真实服务器
 python tests/run_zlib_check.py      # inflate 差分（Python 压缩 → 仓颉解压 → 逐字节比对）
+python tests/run_nbt_check.py       # NBT 差分（Python 编码 → 仓颉解析并重写 → 逐字节比对）
 ```
 
 `run_cangjie_e2e.py` 是 M0 的验收依据：它跑的是**仓颉编译出来的二进制**，
@@ -88,12 +90,14 @@ mcproto/          协议核心（零平台依赖，PC 与鸿蒙共用）
   src/codec.cj      VarInt / String / UShort / 帧 / 游标
   src/status.cj     Server List Ping
   src/zlib.cj       inflate（RFC 1950/1951，自研，无外部依赖）
+  src/nbt.cj        NBT 读写（网络格式与传统格式）
 server/           仓颉 MC 服务端                 [M2]
 client/           鸿蒙轻客户端                    [M4/P2]
 tools/mcping/     协议探活 CLI                    [已交付]
 tools/zlibcheck/  inflate 验证器                  [已交付]
+tools/nbtcheck/   NBT 往返验证器                  [已交付]
 tools/ref/        Python 参照实现                 [已交付]
-tests/            mock 服务端 + 三套测试
+tests/            mock 服务端 + 四套测试
 scripts/          build.sh
 docs/             可行性分析 / 立项书 / 工具链 / 检索记录
 ```
@@ -105,7 +109,7 @@ docs/             可行性分析 / 立项书 / 工具链 / 检索记录
 | 阶段 | 目标 | 验收 | 状态 |
 | --- | --- | --- | --- |
 | M0 | 工具链 + 协议骨架 + Status | `mcping` 对真实服务器返回 JSON | ✅ 完成 |
-| M1 | zlib / NBT / 离线登录进服 | 拉真实服务器区块不崩 | 🚧 进行中（zlib 已过） |
+| M1 | zlib / NBT / Paletted Container / 离线登录 | 拉真实服务器区块不崩 | 🚧 进行中（zlib、NBT 已过） |
 | M2 | 仓颉服务端最小闭环 | **原版客户端连上、站平地、能走动** | ⬜ |
 | M3 | 方块交互 / 聊天 / 多玩家 | 两人同服互相可见 | ⬜ |
 | M4 | 鸿蒙轻客户端 | 真机进服看到地形 | ⬜ |
