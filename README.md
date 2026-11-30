@@ -3,7 +3,8 @@
 用**仓颉（Cangjie）**语言实现 Minecraft Java 版协议栈，目标是一个原版客户端能直连的轻量服务端，
 以及在它之上的鸿蒙原生轻客户端。
 
-> 当前阶段：**M0 地基**。协议核心编译通过，等价实现已连通真实服务器；仓颉产物的运行时仍受阻，见下方"现在能做什么"。
+> 当前阶段：**M0 已完成，M1 进行中**。仓颉产物可运行、可连通真实服务器、inflate 已自研通过差分测试；
+> 唯一未解的是**鸿蒙（ohos）目标编译**——当前装的是纯 Windows 版 SDK。
 
 ---
 
@@ -23,17 +24,17 @@ Rust 生态里同类项目（Pumpkin、Valence、Feather）**全部是服务端*
 
 | 能力 | 状态 |
 | --- | --- |
-| `mcproto` 协议核心（VarInt / String / UShort / 帧 / 游标）编译 | ✅ 静态库通过 |
-| `mcping` 探活 CLI 编译 | ✅ exe 4.3MB |
-| VarInt 编码表 11 组用例（含负数、越界保护） | ✅ 全过 |
-| Status 链路端到端（mock 服务端） | ✅ 全过 |
-| 参照实现连通真实服务器 | ✅ `mc.hypixel.net` 466ms / 19086 在线 |
-| **仓颉 exe 在本机运行** | ❌ 运行时初始化段错误 `rc=139` |
-| ohos（鸿蒙）目标编译 | ❌ 缺 ohos SDK |
-| zlib 压缩 | ❌ 标准库无 compress 包 |
+| `mcproto` 协议核心（VarInt / String / UShort / 帧 / 游标） | ✅ 编译通过，11 组编码表用例全过 |
+| `mcping` 探活 CLI | ✅ 仓颉产物**真实运行**，连真实服务器返回 JSON |
+| `mcproto` inflate（自研 zlib 解压） | ✅ 13 组差分用例全过（stored / 固定 / 动态 Huffman / 高熵 / adler32 校验） |
+| 仓颉 exe 在本机运行 | ✅ 升级 1.2.1 后修复（此前 1.0.5 启动即 `rc=139`） |
+| `cjpm` 包管理 / 构建 | ✅ 1.2.1 已可用，`cjpm build` 通过 |
+| cjpm 工程（含路径依赖） | ✅ `mcproto` 与 `tools/mcping` 均可 `cjpm build` |
+| **ohos（鸿蒙）目标编译** | ❌ 装的是纯 Windows 包，缺 `modules\linux_ohos_aarch64_cjnative` |
+| NBT / Paletted Container | ⬜ 待做（M1） |
+| 离线登录进服 | ⬜ 待做（M1） |
 
-阻塞项的处理路径写在 [`docs/02-工具链现状与修复.md`](docs/02-工具链现状与修复.md)。
-**在没有解决运行时之前，不要开始 M1。**
+剩余阻塞与修复路径见 [`docs/02-工具链现状与修复.md`](docs/02-工具链现状与修复.md)。
 
 ---
 
@@ -45,15 +46,19 @@ Rust 生态里同类项目（Pumpkin、Valence、Feather）**全部是服务端*
 bash scripts/build.sh
 ```
 
-默认找 `E:/Cangjie`，可用 `CANGJIE_HOME` 覆盖。脚本用 `cjc` 直接编译（本机 `cjpm` 不可用）。
+默认找 `E:/Cangjie`，可用 `CANGJIE_HOME` 覆盖。脚本用 `cjc` 直接编译；
+也可以用 `cd mcproto && cjpm build`（1.2.1 起 `cjpm` 可用）。
 
-### 协议逻辑自检（不需要仓颉运行时）
+### 三套测试
 
 ```bash
-python tests/run_m0_check.py
+python tests/run_m0_check.py        # 协议逻辑（纯 Python 等价实现，不依赖仓颉）
+python tests/run_cangjie_e2e.py     # 仓颉产物端到端（跑真的 mcping.exe）；加 --real 连真实服务器
+python tests/run_zlib_check.py      # inflate 差分（Python 压缩 → 仓颉解压 → 逐字节比对）
 ```
 
-它会跑 VarInt 编码表 + 起一个 mock 服务端做 Status 端到端。**这是当前唯一能真跑的验证。**
+`run_cangjie_e2e.py` 是 M0 的验收依据：它跑的是**仓颉编译出来的二进制**，
+不是 Python 模拟；`--real` 会连 `mc.hypixel.net` 并与参照实现做字段级差分。
 
 ### 手动联调
 
@@ -61,24 +66,18 @@ python tests/run_m0_check.py
 # 终端 1：起 mock 服务端
 python tests/mock_server.py --port 25566
 
-# 终端 2：连它（Python 参照实现，可直接跑）
-python tools/ref/mcping_ref.py 127.0.0.1 25566
+# 终端 2：仓颉版探活
+tools/mcping/build/mcping.exe 127.0.0.1 25566
 
 # 或连真实服务器
-python tools/ref/mcping_ref.py mc.hypixel.net 25565
-```
-
-仓颉版（运行时修好后）：
-
-```bash
-tools/mcping/build/mcping.exe 127.0.0.1 25566
+tools/mcping/build/mcping.exe mc.hypixel.net 25565
 ```
 
 ### 为什么有一个 Python 参照实现
 
 `tools/ref/mcping_ref.py` 与 `mcproto/src/*.cj` 是逐行等价的实现。
-它的作用是**差分测试**：仓颉运行时出问题时，用它证明"协议算法本身是对的"；
-运行时恢复后，两边同参数输出必须一致。这类语言迁移项目，参照实现不是冗余，是安全网。
+它的作用是**差分测试**：一边出错时，另一边能立刻判定"是协议理解错了还是实现写错了"。
+这类语言迁移项目，参照实现不是冗余，是安全网。
 
 ---
 
@@ -88,11 +87,13 @@ tools/mcping/build/mcping.exe 127.0.0.1 25566
 mcproto/          协议核心（零平台依赖，PC 与鸿蒙共用）
   src/codec.cj      VarInt / String / UShort / 帧 / 游标
   src/status.cj     Server List Ping
+  src/zlib.cj       inflate（RFC 1950/1951，自研，无外部依赖）
 server/           仓颉 MC 服务端                 [M2]
 client/           鸿蒙轻客户端                    [M4/P2]
 tools/mcping/     协议探活 CLI                    [已交付]
+tools/zlibcheck/  inflate 验证器                  [已交付]
 tools/ref/        Python 参照实现                 [已交付]
-tests/            mock 服务端 + M0 自检
+tests/            mock 服务端 + 三套测试
 scripts/          build.sh
 docs/             可行性分析 / 立项书 / 工具链 / 检索记录
 ```
@@ -101,13 +102,13 @@ docs/             可行性分析 / 立项书 / 工具链 / 检索记录
 
 ## 路线图
 
-| 阶段 | 目标 | 验收 |
-| --- | --- | --- |
-| M0 | 工具链 + 协议骨架 + Status | `mcping` 对真实服务器返回 JSON |
-| M1 | 离线登录进服，解析 Join Game / Chunk | 拉真实服务器区块不崩 |
-| M2 | 仓颉服务端最小闭环 | **原版客户端连上、站平地、能走动** |
-| M3 | 方块交互 / 聊天 / 多玩家 | 两人同服互相可见 |
-| M4 | 鸿蒙轻客户端 | 真机进服看到地形 |
+| 阶段 | 目标 | 验收 | 状态 |
+| --- | --- | --- | --- |
+| M0 | 工具链 + 协议骨架 + Status | `mcping` 对真实服务器返回 JSON | ✅ 完成 |
+| M1 | zlib / NBT / 离线登录进服 | 拉真实服务器区块不崩 | 🚧 进行中（zlib 已过） |
+| M2 | 仓颉服务端最小闭环 | **原版客户端连上、站平地、能走动** | ⬜ |
+| M3 | 方块交互 / 聊天 / 多玩家 | 两人同服互相可见 | ⬜ |
+| M4 | 鸿蒙轻客户端 | 真机进服看到地形 | ⬜ |
 
 ---
 

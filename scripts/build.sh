@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 用 cjc 直接构建（cjpm 当前在本机不可用，见 docs/02-工具链现状与修复.md）
+# 用 cjc 直接构建（cjpm 在 1.2.1 上已可用，但直编更适合本机快速验证与交叉编译）
 #
 # 用法:  bash scripts/build.sh
-# 前置:  仓颉 SDK，默认 E:/Cangjie，可用 CANGJIE_HOME 覆盖
+# 前置:  仓颉 SDK 1.2.1+，默认 E:/Cangjie，可用 CANGJIE_HOME 覆盖
 
 set -e
 
@@ -18,22 +18,33 @@ fi
 export CANGJIE_HOME="$CJ_HOME"
 export PATH="$CJ_HOME/runtime/lib/windows_x86_64_cjnative:$CJ_HOME/bin:$CJ_HOME/tools/bin:$PATH"
 
-echo "[1/2] mcproto -> staticlib"
+echo "[1/3] mcproto -> staticlib"
 mkdir -p "$ROOT/mcproto/build"
 cjc --output-type=staticlib \
     -o "$ROOT/mcproto/build/libmcproto.a" \
     "$ROOT/mcproto/src/codec.cj" \
-    "$ROOT/mcproto/src/status.cj"
+    "$ROOT/mcproto/src/status.cj" \
+    "$ROOT/mcproto/src/zlib.cj"
 echo "      ok: mcproto/build/libmcproto.a"
 
-echo "[2/2] mcping -> exe"
-mkdir -p "$ROOT/tools/mcping/build"
-cjc --import-path "$ROOT/mcproto/build" \
-    -L "$ROOT/mcproto/build" -l mcproto \
-    --output-type=exe \
-    -o "$ROOT/tools/mcping/build/mcping.exe" \
-    "$ROOT/tools/mcping/src/main.cj"
-echo "      ok: tools/mcping/build/mcping.exe"
+build_tool() {
+    local name="$1"
+    local step="$2"
+    echo "[$step/3] $name -> exe"
+    mkdir -p "$ROOT/tools/$name/build"
+    cjc --import-path "$ROOT/mcproto/build" \
+        -L "$ROOT/mcproto/build" -l mcproto \
+        --output-type=exe \
+        -o "$ROOT/tools/$name/build/$name.exe" \
+        "$ROOT/tools/$name/src/main.cj"
+    echo "      ok: tools/$name/build/$name.exe"
+}
+
+build_tool mcping 2
+build_tool zlibcheck 3
 
 echo
-echo "构建完成。协议逻辑自检: python tests/run_m0_check.py"
+echo "构建完成。"
+echo "  协议逻辑自检: python tests/run_m0_check.py"
+echo "  产物端到端:   python tests/run_cangjie_e2e.py --real"
+echo "  inflate 差分: python tests/run_zlib_check.py"
