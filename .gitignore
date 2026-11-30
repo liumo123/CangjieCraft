@@ -1,0 +1,41 @@
+# 构建产物
+build/
+target/
+output/
+*.cjo
+*.cjb
+*.bc
+*.o
+*.a
+*.lib
+*.exe
+*.so
+*.dll
+*.dylib
+
+# cjpm
+cjpm.lock
+.cjpm/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# 鸿蒙 / DevEco
+.hvigor/
+oh_modules/
+local.properties
+*.hap
+*.har
+
+# 运行时数据
+world/
+logs/
+*.log

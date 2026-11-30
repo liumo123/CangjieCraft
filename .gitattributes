@@ -1,0 +1,8 @@
+# 统一换行，避免 Windows 提交把整仓染成 CRLF
+* text=auto eol=lf
+
+*.exe binary
+*.dll binary
+*.a binary
+*.png binary
+*.jpg binary
