@@ -1,0 +1,10 @@
+[package]
+  cjc-version = "1.2.1"
+  name = "mcjoin"
+  description = "Offline-mode login flow probe (handshake / compression / configuration)"
+  version = "0.1.0"
+  output-type = "executable"
+  src-dir = "./src"
+
+[dependencies]
+  mcproto = { path = "../../mcproto" }

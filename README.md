@@ -33,10 +33,12 @@ Rust 生态里同类项目（Pumpkin、Valence、Feather）**全部是服务端*
 | `mcproto` NBT 读写 | ✅ 往返逐字节一致（12 种 tag / 极值 / 50 层嵌套 / 畸形数据拦截） |
 | 仓颉 exe 在本机运行 | ✅ 升级 1.2.1 后修复（此前 1.0.5 启动即 `rc=139`） |
 | `cjpm` 包管理 / 构建 | ✅ 1.2.1 已可用，`cjpm build` 通过 |
-| cjpm 工程（含路径依赖） | ✅ `mcproto` / `mcping` / `zlibcheck` / `nbtcheck` / `chunkcheck` 均可 `cjpm build` |
+| cjpm 工程（含路径依赖） | ✅ `mcproto` 与五个工具工程（含路径依赖）均可 `cjpm build` |
 | **ohos（鸿蒙）目标编译** | ❌ 装的是纯 Windows 包，缺 `modules\linux_ohos_aarch64_cjnative` |
 | `mcproto` 调色板容器 / 区块 section | ✅ 6 组解包差分 + 9 组畸形数据拦截全过（single / bits4 / bits5 / bits8 / direct15 / 生物群系） |
-| 离线登录进服 | ⬜ 待做（M1） |
+| 连接层（帧切分 / 压缩开关） | ✅ 阈值 256 与 4 两种情形都跑通，谎报长度被拒 |
+| 登录状态机（login → configuration → play） | ✅ 到 Play 入口为止，见 `tools/mcjoin` |
+| `Join Game` / 区块包解析 | ⬜ 待做（需先有可连的服务端对照真实报文） |
 
 剩余阻塞与修复路径见 [`docs/02-工具链现状与修复.md`](docs/02-工具链现状与修复.md)。
 
@@ -53,7 +55,7 @@ bash scripts/build.sh
 默认找 `E:/Cangjie`，可用 `CANGJIE_HOME` 覆盖。脚本用 `cjc` 直接编译；
 也可以用 `cd mcproto && cjpm build`（1.2.1 起 `cjpm` 可用）。
 
-### 五套测试
+### 六套测试
 
 ```bash
 python tests/run_m0_check.py        # 协议逻辑（纯 Python 等价实现，不依赖仓颉）
@@ -61,6 +63,7 @@ python tests/run_cangjie_e2e.py     # 仓颉产物端到端（跑真的 mcping.e
 python tests/run_zlib_check.py      # inflate 差分（Python 压缩 → 仓颉解压 → 逐字节比对）
 python tests/run_nbt_check.py       # NBT 差分（Python 编码 → 仓颉解析并重写 → 逐字节比对）
 python tests/run_chunk_check.py     # 区块容器差分（Python 造 fixture → 仓颉解包 → 哈希比对）
+python tests/run_login_check.py     # 登录链路（mock 服务端 + mcjoin，含压缩与谎报长度）
 ```
 
 `run_cangjie_e2e.py` 是 M0 的验收依据：它跑的是**仓颉编译出来的二进制**，
@@ -77,6 +80,10 @@ tools/mcping/build/mcping.exe 127.0.0.1 25566
 
 # 或连真实服务器
 tools/mcping/build/mcping.exe mc.hypixel.net 25565
+
+# 登录链路（对着 mock 走完 login → configuration → play 的入口）
+python tests/mock_login.py 25566 256
+tools/mcjoin/build/mcjoin.exe 127.0.0.1 25566 Bot --protocol 767
 ```
 
 ### 为什么有一个 Python 参照实现
@@ -96,14 +103,16 @@ mcproto/          协议核心（零平台依赖，PC 与鸿蒙共用）
   src/zlib.cj       inflate（RFC 1950/1951，自研，无外部依赖）
   src/nbt.cj        NBT 读写（网络格式与传统格式）
   src/chunk.cj      调色板容器 / 区块 section（non-spanning 位打包）
+  src/conn.cj       连接层：缓冲读取 / 帧切分 / 压缩开关
 server/           仓颉 MC 服务端                 [M2]
 client/           鸿蒙轻客户端                    [M4/P2]
 tools/mcping/     协议探活 CLI                    [已交付]
 tools/zlibcheck/  inflate 验证器                  [已交付]
 tools/nbtcheck/   NBT 往返验证器                  [已交付]
 tools/chunkcheck/ 区块容器验证器                  [已交付]
+tools/mcjoin/     登录流程探针                    [已交付]
 tools/ref/        Python 参照实现                 [已交付]
-tests/            mock 服务端 + 五套测试
+tests/            mock 服务端 + 六套测试
 scripts/          build.sh
 docs/             可行性分析 / 立项书 / 工具链 / 检索记录
 ```
