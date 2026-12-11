@@ -34,60 +34,6 @@ let ID_ACK_FINISH_CONFIG: Int64 = 0x03
 let USAGE = "用法: mcjoin <host> <port> <username> [--protocol N] [--max-packets K]\n" +
             "  例: mcjoin 127.0.0.1 25566 Bot --protocol 767"
 
-/**
- * 离线 UUID。
- *
- * 原版算法是 UUIDv3，输入 "OfflinePlayer:<name>"，摘要用 MD5，本实现还没写 MD5，
- * 先用 FNV 派生 16 字节占位。自建服若开着离线模式且不校验 UUID，能连；
- * 正式接服前要换成真算法，否则同一昵称在不同客户端会被当成两个玩家。
- */
-func offlineUuid(name: String): Array<UInt8> {
-    let raw = name.toArray()
-    var h1: Int64 = 2166136261
-    var h2: Int64 = 3735928559
-    for (i in 0..raw.size) {
-        h1 = (h1 ^ Int64(raw[i])) & 0xFFFFFFFF
-        h1 = (h1 * 16777619) & 0xFFFFFFFF
-        h2 = (h2 ^ (Int64(raw[i]) + i)) & 0xFFFFFFFF
-        h2 = (h2 * 16777619) & 0xFFFFFFFF
-    }
-    let out = Array<UInt8>(16, repeat: 0)
-    for (i in 0..4) {
-        out[i] = UInt8((h1 >> ((3 - i) * 8)) & 0xFF)
-        out[4 + i] = UInt8((h2 >> ((3 - i) * 8)) & 0xFF)
-        out[8 + i] = UInt8((h1 >> (i * 8)) & 0xFF)
-        out[12 + i] = UInt8((h2 >> (i * 8)) & 0xFF)
-    }
-    // 版本位标成 3（名字派生），与原版一致，方便服务端日志看得懂
-    out[6] = UInt8(Int64(out[6]) & 0x0F) | 0x30
-    out[8] = UInt8(Int64(out[8]) & 0x3F) | 0x80
-    return out
-}
-
-func hexChar(v: Int64): UInt8 {
-    if (v < 10) {
-        return UInt8(48 + v)
-    }
-    return UInt8(87 + v)
-}
-
-/** 16 字节 UUID 转 8-4-4-4-12 文本，共 36 字符，先按定长数组占位再一次性转字符串。 */
-func uuidToText(u: Array<UInt8>): String {
-    let out = Array<UInt8>(36, repeat: 0)
-    var w = 0
-    for (i in 0..u.size) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) {
-            out[w] = 45u8
-            w = w + 1
-        }
-        let v = Int64(u[i])
-        out[w] = hexChar(v / 16)
-        out[w + 1] = hexChar(v % 16)
-        w = w + 2
-    }
-    return String.fromUtf8(out)
-}
-
 /** 手写解析，避免依赖 Int64.parse 的具体签名。非法输入返回哨兵值。 */
 func parseIntArg(s: String): Int64 {
     if (s.size == 0) {

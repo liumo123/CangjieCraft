@@ -1,0 +1,10 @@
+[package]
+  cjc-version = "1.2.1"
+  name = "hashcheck"
+  description = "MD5 and offline UUID verifier"
+  version = "0.1.0"
+  output-type = "executable"
+  src-dir = "./src"
+
+[dependencies]
+  mcproto = { path = "../../mcproto" }

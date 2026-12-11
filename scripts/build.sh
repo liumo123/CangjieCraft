@@ -18,7 +18,7 @@ fi
 export CANGJIE_HOME="$CJ_HOME"
 export PATH="$CJ_HOME/runtime/lib/windows_x86_64_cjnative:$CJ_HOME/bin:$CJ_HOME/tools/bin:$PATH"
 
-echo "[1/6] mcproto -> staticlib"
+echo "[1/7] mcproto -> staticlib"
 mkdir -p "$ROOT/mcproto/build"
 cjc --output-type=staticlib \
     -o "$ROOT/mcproto/build/libmcproto.a" \
@@ -27,13 +27,14 @@ cjc --output-type=staticlib \
     "$ROOT/mcproto/src/zlib.cj" \
     "$ROOT/mcproto/src/nbt.cj" \
     "$ROOT/mcproto/src/chunk.cj" \
-    "$ROOT/mcproto/src/conn.cj"
+    "$ROOT/mcproto/src/conn.cj" \
+    "$ROOT/mcproto/src/digest.cj"
 echo "      ok: mcproto/build/libmcproto.a"
 
 build_tool() {
     local name="$1"
     local step="$2"
-    echo "[$step/6] $name -> exe"
+    echo "[$step/7] $name -> exe"
     mkdir -p "$ROOT/tools/$name/build"
     cjc --import-path "$ROOT/mcproto/build" \
         -L "$ROOT/mcproto/build" -l mcproto \
@@ -48,6 +49,7 @@ build_tool zlibcheck 3
 build_tool nbtcheck 4
 build_tool chunkcheck 5
 build_tool mcjoin 6
+build_tool hashcheck 7
 
 echo
 echo "构建完成。"
@@ -57,3 +59,4 @@ echo "  inflate 差分: python tests/run_zlib_check.py"
 echo "  NBT 往返差分: python tests/run_nbt_check.py"
 echo "  区块容器差分: python tests/run_chunk_check.py"
 echo "  登录链路:     python tests/run_login_check.py"
+echo "  摘要/UUID:    python tests/run_md5_check.py"
