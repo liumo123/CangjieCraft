@@ -72,7 +72,7 @@ def check_mock() -> list[str]:
 
     if rc != 0:
         fails.append(f"mcping 对 mock 返回 rc={rc}, stderr={err.strip()[:200]}")
-    if "Cangje-MC mock" not in out:
+    if "CangjieCraft mock" not in out:
         fails.append(f"输出里没有 mock 的 MOTD，实际: {out.strip()[:200]}")
     if "<-" not in out:
         fails.append("输出里没有延迟行")

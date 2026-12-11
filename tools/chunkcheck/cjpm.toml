@@ -1,0 +1,10 @@
+[package]
+  cjc-version = "1.2.1"
+  name = "chunkcheck"
+  description = "Paletted container / chunk section fixture verifier"
+  version = "0.1.0"
+  output-type = "executable"
+  src-dir = "./src"
+
+[dependencies]
+  mcproto = { path = "../../mcproto" }

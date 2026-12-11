@@ -20,9 +20,9 @@ import struct
 import sys
 
 MOTD = {
-    "version": {"name": "Cangje-MC mock", "protocol": 0},
+    "version": {"name": "CangjieCraft mock", "protocol": 0},
     "players": {"max": 20, "online": 1, "sample": [{"name": "mock_bot", "id": "0" * 32}]},
-    "description": {"text": "Cangje-MC protocol test stub"},
+    "description": {"text": "CangjieCraft protocol test stub"},
 }
 
 

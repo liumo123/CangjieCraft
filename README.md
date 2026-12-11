@@ -1,7 +1,10 @@
-# Cangje-MC
+# CangjieCraft
 
 用**仓颉（Cangjie）**语言实现 Minecraft Java 版协议栈，目标是一个原版客户端能直连的轻量服务端，
 以及在它之上的鸿蒙原生轻客户端。
+
+> **非官方项目。** 与 Mojang Studios / Microsoft 无关，未获其授权或认可。
+> 仓库不含任何官方贴图、音效、语言文件或 `client.jar`，仅按公开协议文档独立实现协议。
 
 > 当前阶段：**M0 已完成，M1 进行中**。仓颉产物可运行、可连通真实服务器、inflate 已自研通过差分测试；
 > 唯一未解的是**鸿蒙（ohos）目标编译**——当前装的是纯 Windows 版 SDK。
@@ -30,9 +33,9 @@ Rust 生态里同类项目（Pumpkin、Valence、Feather）**全部是服务端*
 | `mcproto` NBT 读写 | ✅ 往返逐字节一致（12 种 tag / 极值 / 50 层嵌套 / 畸形数据拦截） |
 | 仓颉 exe 在本机运行 | ✅ 升级 1.2.1 后修复（此前 1.0.5 启动即 `rc=139`） |
 | `cjpm` 包管理 / 构建 | ✅ 1.2.1 已可用，`cjpm build` 通过 |
-| cjpm 工程（含路径依赖） | ✅ `mcproto` / `mcping` / `zlibcheck` / `nbtcheck` 均可 `cjpm build` |
+| cjpm 工程（含路径依赖） | ✅ `mcproto` / `mcping` / `zlibcheck` / `nbtcheck` / `chunkcheck` 均可 `cjpm build` |
 | **ohos（鸿蒙）目标编译** | ❌ 装的是纯 Windows 包，缺 `modules\linux_ohos_aarch64_cjnative` |
-| Paletted Container（区块方块存储） | ⬜ 待做（M1） |
+| `mcproto` 调色板容器 / 区块 section | ✅ 6 组解包差分 + 9 组畸形数据拦截全过（single / bits4 / bits5 / bits8 / direct15 / 生物群系） |
 | 离线登录进服 | ⬜ 待做（M1） |
 
 剩余阻塞与修复路径见 [`docs/02-工具链现状与修复.md`](docs/02-工具链现状与修复.md)。
@@ -50,13 +53,14 @@ bash scripts/build.sh
 默认找 `E:/Cangjie`，可用 `CANGJIE_HOME` 覆盖。脚本用 `cjc` 直接编译；
 也可以用 `cd mcproto && cjpm build`（1.2.1 起 `cjpm` 可用）。
 
-### 四套测试
+### 五套测试
 
 ```bash
 python tests/run_m0_check.py        # 协议逻辑（纯 Python 等价实现，不依赖仓颉）
 python tests/run_cangjie_e2e.py     # 仓颉产物端到端（跑真的 mcping.exe）；加 --real 连真实服务器
 python tests/run_zlib_check.py      # inflate 差分（Python 压缩 → 仓颉解压 → 逐字节比对）
 python tests/run_nbt_check.py       # NBT 差分（Python 编码 → 仓颉解析并重写 → 逐字节比对）
+python tests/run_chunk_check.py     # 区块容器差分（Python 造 fixture → 仓颉解包 → 哈希比对）
 ```
 
 `run_cangjie_e2e.py` 是 M0 的验收依据：它跑的是**仓颉编译出来的二进制**，
@@ -91,13 +95,15 @@ mcproto/          协议核心（零平台依赖，PC 与鸿蒙共用）
   src/status.cj     Server List Ping
   src/zlib.cj       inflate（RFC 1950/1951，自研，无外部依赖）
   src/nbt.cj        NBT 读写（网络格式与传统格式）
+  src/chunk.cj      调色板容器 / 区块 section（non-spanning 位打包）
 server/           仓颉 MC 服务端                 [M2]
 client/           鸿蒙轻客户端                    [M4/P2]
 tools/mcping/     协议探活 CLI                    [已交付]
 tools/zlibcheck/  inflate 验证器                  [已交付]
 tools/nbtcheck/   NBT 往返验证器                  [已交付]
+tools/chunkcheck/ 区块容器验证器                  [已交付]
 tools/ref/        Python 参照实现                 [已交付]
-tests/            mock 服务端 + 四套测试
+tests/            mock 服务端 + 五套测试
 scripts/          build.sh
 docs/             可行性分析 / 立项书 / 工具链 / 检索记录
 ```
@@ -118,7 +124,7 @@ docs/             可行性分析 / 立项书 / 工具链 / 检索记录
 
 ## 注意
 
-- 对外名称**不得含 `Minecraft` / `MC`**（商标）。`Cangje-MC` 仅为内部代号。
+- 项目名 `CangjieCraft` 不含 `Minecraft` / `MC` 商标主体词；仍为非官方项目，见顶部声明。
 - 仓库不存放任何 Mojang 素材（贴图 / 音效 / 语言文件 / `client.jar`）。
 - 不实现绕过 Mojang 正版校验的功能；离线模式仅用于自建服务器。
 - 协议实现按 wiki.vg 文档独立编写，不复制 Cuberite（GPLv3）等实现。
