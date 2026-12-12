@@ -2,7 +2,6 @@ package server
 
 import std.net.*
 import std.time.*
-import std.collection.*
 import mcproto.*
 
 /*

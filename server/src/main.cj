@@ -1,7 +1,6 @@
 package server
 
 import std.net.*
-import std.env.*
 import std.convert.*
 
 /*

@@ -1,6 +1,5 @@
 package server
 
-import mcproto.*
 
 /*
  * 1.21.1（协议 767）的包 ID 与常用包构造。
@@ -66,22 +65,4 @@ public let ID_PLAY_SETTINGS: Int64 = 0x0a
 /** Packed Position：x 占高 26 位，z 占中间 26 位，y 占低 12 位。 */
 public func packPosition(x: Int64, y: Int64, z: Int64): Int64 {
     return ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)
-}
-
-/**
- * 断开连接的提示文本。
- *
- * 1.20.3 之后聊天组件在网络上是 NBT 而不是 JSON 字符串，
- * 这里直接发一个 NbtString，客户端会当成纯文本显示。
- */
-public func writeChatText(sink: ByteSink, text: String): Unit {
-    sink.writeByte(8u8)
-    sink.writeUShort(text.toArray().size)
-    sink.writeRaw(text.toArray())
-}
-
-public func disconnectBody(reason: String): Array<UInt8> {
-    let s = ByteSink(capacity: 128)
-    writeChatText(s, reason)
-    return s.snapshot()
 }
