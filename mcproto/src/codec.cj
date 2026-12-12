@@ -100,6 +100,54 @@ public class ByteSink {
         this.writeRaw(raw)
     }
 
+    /** 大端 i32。协议里的整数一律大端，跟 VarInt 的 LEB128 不是一回事。 */
+    public func writeInt(v: Int64): Unit {
+        this.writeByte(UInt8((v >> 24) & 0xFF))
+        this.writeByte(UInt8((v >> 16) & 0xFF))
+        this.writeByte(UInt8((v >> 8) & 0xFF))
+        this.writeByte(UInt8(v & 0xFF))
+    }
+
+    public func writeLong(v: Int64): Unit {
+        var i = 7
+        while (i >= 0) {
+            this.writeByte(UInt8((v >> (i * 8)) & 0xFF))
+            i = i - 1
+        }
+    }
+
+    /** 直接写 4 个原始字节，用于 Float32 的位模式与调色板 long 之类。 */
+    public func writeRawU32(v: UInt32): Unit {
+        this.writeByte(UInt8((v >> 24) & 0xFF))
+        this.writeByte(UInt8((v >> 16) & 0xFF))
+        this.writeByte(UInt8((v >> 8) & 0xFF))
+        this.writeByte(UInt8(v & 0xFF))
+    }
+
+    public func writeRawU64(v: UInt64): Unit {
+        var i = 7
+        while (i >= 0) {
+            this.writeByte(UInt8((v >> (i * 8)) & 0xFF))
+            i = i - 1
+        }
+    }
+
+    public func writeFloat(f: Float32): Unit {
+        this.writeRawU32(f.toBits())
+    }
+
+    public func writeDouble(d: Float64): Unit {
+        this.writeRawU64(d.toBits())
+    }
+
+    public func writeBool(b: Bool): Unit {
+        if (b) {
+            this.writeByte(1u8)
+        } else {
+            this.writeByte(0u8)
+        }
+    }
+
     /** 拷贝出有效区间的字节。 */
     public func snapshot(): Array<UInt8> {
         let out = Array<UInt8>(this.len, repeat: 0)
@@ -185,5 +233,59 @@ public class ByteCursor {
         let n = this.readVarInt()
         let raw = this.readBytes(n)
         return String.fromUtf8(raw)
+    }
+
+    /** 无符号 u16。字符串长度以外的 u16 字段（端口、NBT 键长）都走这里。 */
+    public func readUShort(): Int64 {
+        return (Int64(this.readByte()) << 8) | Int64(this.readByte())
+    }
+
+    public func readUByte(): Int64 {
+        return Int64(this.readByte())
+    }
+
+    /** 大端 i32，按 Java int 解释符号。 */
+    public func readInt(): Int64 {
+        var v: Int64 = 0
+        for (_ in 0..4) {
+            v = (v << 8) | Int64(this.readByte())
+        }
+        if (v >= 0x80000000) {
+            return v - 0x100000000
+        }
+        return v
+    }
+
+    public func readLong(): Int64 {
+        // 高低 32 位分开取，避免负数移位时被符号位污染
+        let hi = Int64(this.readByte()) << 56
+        let b6 = Int64(this.readByte()) << 48
+        let b5 = Int64(this.readByte()) << 40
+        let b4 = Int64(this.readByte()) << 32
+        let b3 = Int64(this.readByte()) << 24
+        let b2 = Int64(this.readByte()) << 16
+        let b1 = Int64(this.readByte()) << 8
+        let b0 = Int64(this.readByte())
+        return hi | b6 | b5 | b4 | b3 | b2 | b1 | b0
+    }
+
+    public func readFloat(): Float32 {
+        var v: UInt32 = 0
+        for (_ in 0..4) {
+            v = (v << 8) | UInt32(this.readByte())
+        }
+        return Float32.fromBits(v)
+    }
+
+    public func readDouble(): Float64 {
+        var v: UInt64 = 0
+        for (_ in 0..8) {
+            v = (v << 8) | UInt64(this.readByte())
+        }
+        return Float64.fromBits(v)
+    }
+
+    public func readBool(): Bool {
+        return this.readByte() != 0u8
     }
 }

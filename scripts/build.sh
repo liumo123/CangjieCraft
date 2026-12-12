@@ -8,6 +8,7 @@ set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CJ_HOME="${CANGJIE_HOME:-E:/Cangjie}"
+STEPS=9
 
 if [ ! -x "$CJ_HOME/bin/cjc.exe" ] && [ ! -x "$CJ_HOME/bin/cjc" ]; then
     echo "[x] 找不到仓颉编译器: $CJ_HOME/bin/cjc" >&2
@@ -18,7 +19,7 @@ fi
 export CANGJIE_HOME="$CJ_HOME"
 export PATH="$CJ_HOME/runtime/lib/windows_x86_64_cjnative:$CJ_HOME/bin:$CJ_HOME/tools/bin:$PATH"
 
-echo "[1/7] mcproto -> staticlib"
+echo "[1/$STEPS] mcproto -> staticlib"
 mkdir -p "$ROOT/mcproto/build"
 cjc --output-type=staticlib \
     -o "$ROOT/mcproto/build/libmcproto.a" \
@@ -27,6 +28,7 @@ cjc --output-type=staticlib \
     "$ROOT/mcproto/src/zlib.cj" \
     "$ROOT/mcproto/src/nbt.cj" \
     "$ROOT/mcproto/src/chunk.cj" \
+    "$ROOT/mcproto/src/chunk_write.cj" \
     "$ROOT/mcproto/src/conn.cj" \
     "$ROOT/mcproto/src/digest.cj"
 echo "      ok: mcproto/build/libmcproto.a"
@@ -34,7 +36,7 @@ echo "      ok: mcproto/build/libmcproto.a"
 build_tool() {
     local name="$1"
     local step="$2"
-    echo "[$step/7] $name -> exe"
+    echo "[$step/$STEPS] $name -> exe"
     mkdir -p "$ROOT/tools/$name/build"
     cjc --import-path "$ROOT/mcproto/build" \
         -L "$ROOT/mcproto/build" -l mcproto \
@@ -50,6 +52,21 @@ build_tool nbtcheck 4
 build_tool chunkcheck 5
 build_tool mcjoin 6
 build_tool hashcheck 7
+build_tool regdump 8
+
+echo "[9/$STEPS] server -> exe"
+mkdir -p "$ROOT/server/build"
+cjc --import-path "$ROOT/mcproto/build" \
+    -L "$ROOT/mcproto/build" -l mcproto \
+    --output-type=exe \
+    -o "$ROOT/server/build/server.exe" \
+    "$ROOT/server/src/main.cj" \
+    "$ROOT/server/src/log.cj" \
+    "$ROOT/server/src/packets.cj" \
+    "$ROOT/server/src/registry.cj" \
+    "$ROOT/server/src/session.cj" \
+    "$ROOT/server/src/world.cj"
+echo "      ok: server/build/server.exe"
 
 echo
 echo "构建完成。"
@@ -60,3 +77,5 @@ echo "  NBT 往返差分: python tests/run_nbt_check.py"
 echo "  区块容器差分: python tests/run_chunk_check.py"
 echo "  登录链路:     python tests/run_login_check.py"
 echo "  摘要/UUID:    python tests/run_md5_check.py"
+echo "  真实服务端:   python tests/run_paper_live.py"
+echo "  自建服务端:   python tests/run_server_check.py"

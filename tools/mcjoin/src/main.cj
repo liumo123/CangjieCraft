@@ -1,6 +1,7 @@
 package mcjoin
 
 import std.fs.*
+import std.time.*
 import mcproto.*
 
 /*
@@ -48,10 +49,11 @@ let ID_PLAY_UPDATE_LIGHT: Int64 = 0x2A
 let ID_PLAY_KEEP_ALIVE: Int64 = 0x26
 let ID_PLAY_KEEP_ALIVE_ACK: Int64 = 0x18
 let ID_PLAY_KICK: Int64 = 0x1D
+let ID_PLAY_SET_POSITION: Int64 = 0x1A
 let ID_PLAY_CHUNK_BATCH_START: Int64 = 0x0D
 let ID_PLAY_CHUNK_BATCH_FINISHED: Int64 = 0x0C
 
-let USAGE = "用法: mcjoin <host> <port> <username> [--protocol N] [--max-packets K] [--capture DIR]\n" +
+let USAGE = "用法: mcjoin <host> <port> <username> [--protocol N] [--max-packets K] [--capture DIR] [--stay 秒]\n" +
             "  例: mcjoin 127.0.0.1 25565 Bot --protocol 767 --capture ../runtime/capture"
 
 /** 手写解析，避免依赖 Int64.parse 的具体签名。非法输入返回哨兵值。 */
@@ -199,6 +201,70 @@ func describeLogin(p: PacketIn): Unit {
  * section 数不写在包里，由世界高度决定（主世界 1.21 是 24 段）。所以这里不猜，
  * 一直读到这段字节用完为止，读过头会抛错。
  */
+/**
+ * 进服后停留一段时间，每 100ms 报一次位置，顺便回应服务端心跳。
+ *
+ * 这段是为了验证「站得住」：服务端要持续发 Keep Alive，客户端要能回，
+ * 中间不能自己断线。读是阻塞的，所以每个循环最多等一个心跳周期（5 秒）。
+ */
+func stayAround(conn: Conn, seconds: Int64): Unit {
+    let t0 = DateTime.now()
+    var moves: Int64 = 0
+    var keepAlives: Int64 = 0
+    var kicked = false
+    println("STAY start ${seconds}s")
+    // 读设上限：没包可读时就当「这一轮没消息」，不然心跳节奏会把客户端锁死
+    conn.setReadTimeout(300)
+    while (true) {
+        let elapsed = (DateTime.now() - t0).toMilliseconds()
+        if (elapsed >= seconds * 1000) {
+            break
+        }
+
+        // 模拟客户端每 tick 上报一次位置
+        let s = ByteSink(capacity: 40)
+        s.writeDouble(0.5)
+        s.writeDouble(-59.0)
+        s.writeDouble(0.5)
+        s.writeByte(0u8)
+        conn.writePacket(ID_PLAY_SET_POSITION, s)
+        moves = moves + 1
+
+        // 读不到东西是常态：服务端 5 秒才发一次心跳
+        try {
+            let p = conn.readPacket()
+            if (p.id == ID_PLAY_KEEP_ALIVE) {
+                let id = p.cursor().readLong()
+                let ack = ByteSink(capacity: 8)
+                ack.writeLong(id)
+                conn.writePacket(ID_PLAY_KEEP_ALIVE_ACK, ack)
+                keepAlives = keepAlives + 1
+                println("STAY keep_alive id=${id} at ${elapsed}ms")
+            } else if (p.id == ID_PLAY_KICK) {
+                let cur = p.cursor()
+                var reason = ""
+                if (cur.remaining() > 0) {
+                    reason = cur.readString()
+                }
+                println("STAY KICKED ${reason}")
+                kicked = true
+            }
+        } catch (e: Exception) {
+            let msg = e.message
+            if (!msg.contains("timeout") && !msg.contains("timed")) {
+                println("STAY broken: ${msg}")
+                println("STAY done moves=${moves} keep_alives=${keepAlives} broken=true")
+                return
+            }
+        }
+        if (kicked) {
+            break
+        }
+        sleep(Duration.millisecond * 50)
+    }
+    println("STAY done moves=${moves} keep_alives=${keepAlives}")
+}
+
 func describeChunk(p: PacketIn): Unit {
     let cur = p.cursor()
     let x = readI32(cur)
@@ -298,6 +364,7 @@ main(args: Array<String>): Int64 {
     var protocol: Int64 = 767
     var maxPackets: Int64 = 200
     var captureDir = ""
+    var staySeconds: Int64 = 0
 
     var i = 3
     while (i < args.size) {
@@ -309,6 +376,9 @@ main(args: Array<String>): Int64 {
             i = i + 2
         } else if (args[i] == "--capture" && i + 1 < args.size) {
             captureDir = args[i + 1]
+            i = i + 2
+        } else if (args[i] == "--stay" && i + 1 < args.size) {
+            staySeconds = parseIntArg(args[i + 1])
             i = i + 2
         } else {
             println("未知参数: ${args[i]}")
@@ -384,6 +454,7 @@ main(args: Array<String>): Int64 {
                     return 4
                 }
             } else if (state == STATE_CONFIG) {
+                capture(captureDir, count, p.id, state, p.body)
                 if (p.id == ID_CONFIG_KNOWN_PACKS) {
                     sendKnownPacks(conn)
                     println("SENT known_packs count=0（让服务端发完整 registry）")
@@ -441,6 +512,9 @@ main(args: Array<String>): Int64 {
 
                 if (sawJoinGame && sawChunk) {
                     println("MILESTONE join_game + chunk_data 都拿到了")
+                    if (staySeconds > 0) {
+                        stayAround(conn, staySeconds)
+                    }
                     break
                 }
             }

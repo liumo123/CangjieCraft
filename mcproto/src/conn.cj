@@ -153,6 +153,19 @@ public class Conn {
         this.threshold = -1
     }
 
+    /**
+     * 服务端方向：socket 由 accept 得到，连接已经建立，不需要 connect。
+     *
+     * 收发逻辑与客户端完全一致，只是 host/port 没有意义（留给日志用）。
+     */
+    public init(sock: TcpSocket, peer!: String = "") {
+        this.host = peer
+        this.port = 0
+        this.sock = sock
+        this.input = SocketIn(sock)
+        this.threshold = -1
+    }
+
     public func connect(): Unit {
         this.sock.connect()
     }
@@ -171,6 +184,20 @@ public class Conn {
 
     public func compressionThreshold(): Int64 {
         return this.threshold
+    }
+
+    /**
+     * 设置读超时。
+     *
+     * 服务端在 Play 阶段的心跳是定时发的，客户端如果一直阻塞读就会被心跳节奏牵着走，
+     * 想「一边走动一边收包」就必须给读设个上限，超时当「暂时没包」处理。
+     * 拿不到 TcpSocket 的超时能力时直接抛错，避免调用方以为设成功了。
+     */
+    public func setReadTimeout(ms: Int64): Unit {
+        if (ms <= 0) {
+            throw ConnError("读超时必须为正: ${ms}")
+        }
+        this.sock.readTimeout = Some(Duration.millisecond * ms)
     }
 
     public func readPacket(): PacketIn {

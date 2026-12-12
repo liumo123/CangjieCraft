@@ -112,11 +112,17 @@ mcproto/          协议核心（零平台依赖，PC 与鸿蒙共用）
   src/status.cj     Server List Ping
   src/zlib.cj       inflate（RFC 1950/1951，自研，无外部依赖）
   src/nbt.cj        NBT 读写（网络格式与传统格式）
-  src/chunk.cj      调色板容器 / 区块 section（non-spanning 位打包）
-  src/conn.cj       连接层：缓冲读取 / 帧切分 / 压缩开关
+  src/chunk.cj      调色板容器读取 / 区块 section 解析（non-spanning 位打包）
+  src/chunk_write.cj 调色板容器写入 / section 与高度图编码
+  src/conn.cj       连接层：缓冲读取 / 帧切分 / 压缩开关 / 读超时
   src/zlib.cj       inflate（解压）+ 合规的 stored deflate（发压包）
   src/digest.cj     MD5 / 离线 UUID（UUIDv3）
-server/           仓颉 MC 服务端                 [M2]
+server/           仓颉 MC 服务端（M2）            [进行中]
+  src/main.cj       监听与连接分发
+  src/session.cj    状态机：握手 / 登录 / 配置 / 游玩
+  src/registry.cj   Configuration 阶段下发的注册表
+  src/world.cj      平坦地形区块 + 光照
+  src/packets.cj    1.21.1 包 ID 与常用包构造
 client/           鸿蒙轻客户端                    [M4/P2]
 tools/mcping/     协议探活 CLI                    [已交付]
 tools/zlibcheck/  inflate 验证器                  [已交付]
@@ -124,8 +130,9 @@ tools/nbtcheck/   NBT 往返验证器                  [已交付]
 tools/chunkcheck/ 区块容器验证器                  [已交付]
 tools/mcjoin/     登录流程探针（到 Play + 区块）    [已交付]
 tools/hashcheck/  摘要与离线 UUID 验证器          [已交付]
+tools/regdump/    注册表数据解码器                [已交付]
 tools/ref/        Python 参照实现                 [已交付]
-tests/            mock 服务端 + 七套测试
+tests/            mock 服务端 + 九套测试
 scripts/          build.sh
 docs/             可行性分析 / 立项书 / 工具链 / 检索记录 / 本地服务端
 ```
@@ -137,10 +144,42 @@ docs/             可行性分析 / 立项书 / 工具链 / 检索记录 / 本�
 | 阶段 | 目标 | 验收 | 状态 |
 | --- | --- | --- | --- |
 | M0 | 工具链 + 协议骨架 + Status | `mcping` 对真实服务器返回 JSON | ✅ 完成 |
-| M1 | zlib / NBT / Paletted Container / 离线登录 | 拉真实服务器区块不崩 | 🚧 进行中（zlib、NBT 已过） |
-| M2 | 仓颉服务端最小闭环 | **原版客户端连上、站平地、能走动** | ⬜ |
+| M1 | zlib / NBT / Paletted Container / 离线登录 | 拉真实服务器区块不崩 | ✅ 完成（2026-12-12） |
+| M2 | 仓颉服务端最小闭环 | **原版客户端连上、站平地、能走动** | 🚧 进行中 |
 | M3 | 方块交互 / 聊天 / 多玩家 | 两人同服互相可见 | ⬜ |
 | M4 | 鸿蒙轻客户端 | 真机进服看到地形 | ⬜ |
+
+---
+
+## M2 当前状态
+
+服务端在 `server/`，构建后直接跑：
+
+```bash
+bash scripts/build.sh
+./server/build/server.exe --port 25566   # 默认 25566，让开本机的 Paper 开发服
+```
+
+已经能做的事：
+
+- 服务器列表：MOTD、协议号、延迟（Pong）
+- 离线登录 + 压缩（阈值 256）
+- Configuration：下发 dimension_type / worldgen/biome / chat_type 三张注册表
+- Play：Join Game、玩家列表、5×5 区块（平坦地形，石头 4 层 + 草 1 层）、
+  天空光给满、初始位置、5 秒一次心跳
+
+自测不用开游戏：
+
+```bash
+python tests/run_server_check.py        # 起服务端 + mcjoin 探针跑一遍完整链路
+```
+
+还没做：
+
+- 正版登录的 RSA/AES 握手，所以公网上的服务器连不进来
+- 方块交互、聊天、多玩家（M3）
+- 方块光、地形起伏、实体
+- **真客户端渲染验证**：仓库里没有客户端，这一步只能人开游戏看
 
 ---
 
