@@ -23,6 +23,17 @@ public class ConnError <: Exception {
 
 let MAX_FRAME_BYTES: Int64 = 8 * 1024 * 1024
 
+/** VarInt 编码后的字节数，用来预算法帧长度。 */
+func varIntLen(v: Int64): Int64 {
+    var n: Int64 = 1
+    var x = v
+    while (x >= 0x80) {
+        x = x >> 7
+        n = n + 1
+    }
+    return n
+}
+
 /** 缓冲 socket 读端。只提供「要多少字节就给多少字节」。 */
 public class SocketIn {
     private let sock: TcpSocket
@@ -208,7 +219,9 @@ public class Conn {
      * 发一条包。body 里**不要**包含包 ID，ID 由本函数写在最前面。
      *
      * 压缩一旦启用，规范要求「达到阈值的包必须压缩」，否则服务端可以直接踢人。
-     * 这里还没有 deflate，所以宁可显式失败，也不发一条自称未压缩的超阈值帧。
+     * 服务端把阈值设成 0（全压缩）是合法的，所以这里不能假设阈值一定够大。
+     * 超阈值时改用 stored block 的 zlib 流：合规、可被任何 inflater 解开，
+     * 只是不省空间。真做 Huffman 压缩属于优化，不是正确性前提。
      */
     public func writePacket(id: Int64, body: ByteSink): Unit {
         let plain = ByteSink(capacity: body.size() + 8)
@@ -220,10 +233,14 @@ public class Conn {
         if (this.threshold < 0) {
             framed.writeVarInt(inner.size)
             framed.writeRaw(inner)
+        } else if (inner.size >= this.threshold) {
+            let packed = zlibCompressStored(inner)
+            // 帧体 = 未压缩长度 VarInt 前缀 + 压缩后的字节，帧长要按两者之和算
+            framed.writeVarInt(varIntLen(inner.size) + packed.size)
+            framed.writeVarInt(inner.size)
+            framed.writeRaw(packed)
+            this.compressedFrames = this.compressedFrames + 1
         } else {
-            if (inner.size >= this.threshold) {
-                throw ConnError("包体 ${inner.size} 字节达到压缩阈值 ${this.threshold}，deflate 尚未实现")
-            }
             // 未压缩长度写 0，随后是裸 payload
             framed.writeVarInt(inner.size + 1)
             framed.writeVarInt(0)

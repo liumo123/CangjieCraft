@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""inflate 差分测试：Python zlib 压缩 → 仓颉 zlibcheck.exe 解压 → 逐字节比对。
+"""zlib 双向差分测试。
+
+方向一（解压）：Python zlib 压缩 → 仓颉 zlibcheck.exe 解压 → 逐字节比对
+方向二（压缩）：仓颉产出 zlib 流 → Python zlib 解压 → 逐字节比对
+
+方向二的意义：压缩只有自己认得等于没验证。服务端用的是标准 inflater，
+我们写出来的流必须能被标准实现吃掉，否则一连上就在 Set Compression 之后断线。
 
 覆盖点：
   - 三种 deflate 块类型（stored / 固定 Huffman / 动态 Huffman）
   - 空输入、单字节、高重复、高熵、超长
   - zlib 级别 0..9
   - 损坏数据必须被 adler32 拦住
+  - 我们产出的 stored 流能被 Python zlib 解开（含 65535 分块边界）
 
 跑法: python tests/run_zlib_check.py
 """
@@ -72,6 +79,30 @@ def run_case(tmp: Path, name: str, data: bytes, level: int, strategy: int) -> li
     return fails
 
 
+def roundtrip_ours(tmp: Path, name: str, data: bytes) -> list[str]:
+    """方向二：仓颉压缩，Python 解压。"""
+    src = tmp / f"ours-{name}.bin"
+    dst = tmp / f"ours-{name}.zlib"
+    src.write_bytes(data)
+    proc = subprocess.run(
+        [str(ZLIBCHECK), "--compress", str(src), str(dst)],
+        capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+    )
+    if proc.returncode != 0:
+        return [f"ours-{name}: zlibcheck --compress rc={proc.returncode} {proc.stderr.strip()[:200]}"]
+
+    packed = dst.read_bytes()
+    try:
+        got = zlib.decompress(packed)
+    except zlib.error as exc:
+        return [f"ours-{name}: Python 解不开仓颉产出的流: {exc}"]
+
+    if got != data:
+        return [f"ours-{name}: 往返不一致 (期望 {len(data)} 字节, 实际 {len(got)} 字节)"]
+    print(f"    ok ours-{name:19s} {len(data):>7d} B -> {len(packed):>7d} B (Python zlib 解开)")
+    return []
+
+
 def check_corrupt(tmp: Path) -> list[str]:
     """故意改坏 adler32，必须报错而不是静默返回错误数据。"""
     src = tmp / "corrupt.zlib"
@@ -97,8 +128,25 @@ def main() -> int:
     fails: list[str] = []
     with tempfile.TemporaryDirectory(prefix="cangje-zlib-") as td:
         tmp = Path(td)
+        print("[1] Python 压缩 → 仓颉解压")
         for name, data, level, strategy in cases():
             fails += run_case(tmp, name, data, level, strategy)
+
+        print("[2] 仓颉压缩 → Python 解压（stored 流）")
+        rng = random.Random(7)
+        ours = [
+            ("empty", b""),
+            ("one", b"A"),
+            ("small", b"hello cangjie"),
+            ("exact-65535", b"z" * 65535),
+            ("over-65535", b"q" * 65536),
+            ("two-blocks", b"w" * 131_070),
+            ("big-300k", bytes(rng.randrange(256) for _ in range(300_000))),
+        ]
+        for name, data in ours:
+            fails += roundtrip_ours(tmp, name, data)
+
+        print("[3] 损坏数据拦截")
         fails += check_corrupt(tmp)
 
     if fails:

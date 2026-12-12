@@ -163,7 +163,12 @@ def bad_cases() -> list[tuple[str, bytes]]:
     # 调色板只有 1 项，但索引写成 5，超出调色板长度
     oob_bytes = cr.build_container(4, [5] * cr.BLOCK_COUNT, [0], cr.BLOCK_COUNT)
 
+    # 单值容器：长度字段必须存在且为 0
+    single_nonzero_len = bytes([0]) + cr.write_varint(7) + cr.write_varint(3)
+    single_missing_len = bytes([0]) + cr.write_varint(7)
+
     return [
+        ("single-value-nonzero-len", cr.build_section(0, single_nonzero_len, ok_biome)),
         ("long-count-mismatch", cr.build_section(0, long_wrong, ok_biome)),
         ("block-bits3", cr.build_section(0, bytes([3]) + b"\x00" * 8, ok_biome)),
         ("block-bits16", cr.build_section(0, bytes([16]) + b"\x00" * 8, ok_biome)),
@@ -172,6 +177,7 @@ def bad_cases() -> list[tuple[str, bytes]]:
         ("nonair-out-of-range", cr.build_section(5000, ok_block, ok_biome)),
         ("biome-bits9", cr.build_section(0, ok_block, bytes([9]) + b"\x00" * 8)),
         ("palette-len-zero", cr.build_section(0, bytes([4]) + cr.write_varint(0), ok_biome)),
+        ("single-value-missing-len", cr.build_section(0, single_missing_len, ok_biome)),
         ("empty", b""),
     ]
 

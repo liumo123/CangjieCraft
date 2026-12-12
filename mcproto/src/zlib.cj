@@ -389,3 +389,56 @@ public func zlibDecompress(input: Array<UInt8>): Array<UInt8> {
     }
     return data
 }
+
+/**
+ * 生成一段合规的 zlib 流，全部用 stored block（不压缩）。
+ *
+ * 需要它的原因很具体：服务端发过 Set Compression 之后，达到阈值的包**必须**压缩，
+ * 否则可以直接踢人。而服务端把阈值设成 0（全压缩）完全合规，客户端不能假设阈值一定够大。
+ * 之前这里是直接抛错，等于「遇到合法的服务端配置就断线」。
+ *
+ * stored block 是 RFC 1951 里定义的第三种块类型，不是绕过校验的土办法：
+ * 解出来逐字节等于原文，任何标准 inflater 都认，包括 MC 服务端。
+ * 代价是体积不降反增（每 65535 字节多 5 字节头），对小包无所谓。
+ * 真做 LZ77 + Huffman 是后续优化，不是正确性前提。
+ */
+public func zlibCompressStored(data: Array<UInt8>): Array<UInt8> {
+    let out = ByteSink(capacity: data.size + data.size / 65535 * 5 + 16)
+    // CMF=0x78（CM=8, CINFO=7），FLG=0x01：FCHECK 使 0x7801 % 31 == 0，无 FDICT
+    out.writeByte(0x78u8)
+    out.writeByte(0x01u8)
+    var off: Int64 = 0
+    if (data.size == 0) {
+        // 空输入也要有一个 BFINAL 的空 stored block
+        out.writeByte(0x01u8)
+        out.writeByte(0x00u8)
+        out.writeByte(0x00u8)
+        out.writeByte(0xFFu8)
+        out.writeByte(0xFFu8)
+    }
+    while (off < data.size) {
+        var n = data.size - off
+        if (n > 65535) {
+            n = 65535
+        }
+        let isLast = (off + n) >= data.size
+        var head: UInt8 = 0x00
+        if (isLast) {
+            head = 0x01
+        }
+        out.writeByte(head)
+        out.writeByte(UInt8(n & 0xFF))
+        out.writeByte(UInt8((n >> 8) & 0xFF))
+        let nlen = n ^ 0xFFFF
+        out.writeByte(UInt8(nlen & 0xFF))
+        out.writeByte(UInt8((nlen >> 8) & 0xFF))
+        out.writeRaw(data[off..off + n])
+        off = off + n
+    }
+    let sum = adler32(data)
+    out.writeByte(UInt8((sum >> 24) & 0xFF))
+    out.writeByte(UInt8((sum >> 16) & 0xFF))
+    out.writeByte(UInt8((sum >> 8) & 0xFF))
+    out.writeByte(UInt8(sum & 0xFF))
+    return out.snapshot()
+}

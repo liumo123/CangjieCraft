@@ -109,7 +109,9 @@ def build_container(bits: int, values: list[int], palette: list[int] | None,
     """values 是解包后的「索引」（direct 容器则直接是 ID）。"""
     out = bytearray([bits])
     if bits == 0:
+        # 单值容器也要写「数据数组长度 = 0」，这一字节是实测对出来的
         out += write_varint(palette[0] if palette else values[0])
+        out += write_varint(0)
         return bytes(out)
 
     if bits <= 8 and palette is not None:

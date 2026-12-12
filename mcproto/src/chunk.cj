@@ -146,9 +146,15 @@ public func readPalettedContainer(cur: ByteCursor, count: Int64, minPaletteBits:
         throw ChunkError("invalid bits per entry: ${bits}")
     }
 
-    // 单值容器：调色板只有一项，无数据数组
+    // 单值容器：调色板只有一项。数据数组长度字段仍然存在，值为 0。
+    // 这一条最初漏了，导致整段位移。真数据里 24 个 section 恰好用尽 chunkData，
+    // 少读这 1 字节时剩余 180 字节无处安放，才被发现。
     if (bits == 0) {
         let v = cur.readVarInt()
+        let zeroLen = cur.readVarInt()
+        if (zeroLen != 0) {
+            throw ChunkError("单值容器的数据数组长度应为 0，实际 ${zeroLen}")
+        }
         let palette = Array<Int64>(1, repeat: v)
         let indices = Array<Int64>(count, repeat: 0)
         return PalettedContainer(bits, palette, indices, false, count)

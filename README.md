@@ -6,8 +6,9 @@
 > **非官方项目。** 与 Mojang Studios / Microsoft 无关，未获其授权或认可。
 > 仓库不含任何官方贴图、音效、语言文件或 `client.jar`，仅按公开协议文档独立实现协议。
 
-> 当前阶段：**M0 已完成，M1 进行中**。仓颉产物可运行、可连通真实服务器、inflate 已自研通过差分测试；
-> 唯一未解的是**鸿蒙（ohos）目标编译**——当前装的是纯 Windows 版 SDK。
+> 当前阶段：**M1 已完成**。仓颉产物能连上真实 Paper 服务端，走完登录 → 配置 → Play，
+> 解析出 Join Game 与一个完整区块（24 段、逐字节对齐）。
+> 未解的是**鸿蒙（ohos）目标编译**——当前装的是纯 Windows 版 SDK。
 
 ---
 
@@ -37,9 +38,12 @@ Rust 生态里同类项目（Pumpkin、Valence、Feather）**全部是服务端*
 | **ohos（鸿蒙）目标编译** | ❌ 装的是纯 Windows 包，缺 `modules\linux_ohos_aarch64_cjnative` |
 | `mcproto` 调色板容器 / 区块 section | ✅ 6 组解包差分 + 9 组畸形数据拦截全过（single / bits4 / bits5 / bits8 / direct15 / 生物群系） |
 | 连接层（帧切分 / 压缩开关） | ✅ 阈值 256 与 4 两种情形都跑通，谎报长度被拒 |
-| 登录状态机（login → configuration → play） | ✅ 到 Play 入口为止，见 `tools/mcjoin` |
+| deflate（stored 块，合规输出） | ✅ Python zlib 能解开，含 65535 分块边界 |
+| 登录状态机（login → configuration → play） | ✅ 到 Play 状态，见 `tools/mcjoin` |
 | 离线 UUID（UUIDv3 / MD5，自研摘要） | ✅ 与 hashlib 逐字节一致（RFC 向量 / 补位边界 / 中文昵称） |
-| `Join Game` / 区块包解析 | ⬜ 待做（需先有可连的服务端对照真实报文） |
+| `Join Game` 解析 | ✅ **对真实 Paper 服务端**，字段表精确消费完（rest=0） |
+| `Chunk Data` 解析 | ✅ **对真实 Paper 服务端**，24 段、非空 9 段、heightmaps 与光照掩码都读通 |
+| 正版模式（RSA + AES 加密握手） | ⬜ 未做（因此连不上大部分公网服） |
 
 剩余阻塞与修复路径见 [`docs/02-工具链现状与修复.md`](docs/02-工具链现状与修复.md)。
 
@@ -56,7 +60,7 @@ bash scripts/build.sh
 默认找 `E:/Cangjie`，可用 `CANGJIE_HOME` 覆盖。脚本用 `cjc` 直接编译；
 也可以用 `cd mcproto && cjpm build`（1.2.1 起 `cjpm` 可用）。
 
-### 七套测试
+### 八套测试
 
 ```bash
 python tests/run_m0_check.py        # 协议逻辑（纯 Python 等价实现，不依赖仓颉）
@@ -66,6 +70,7 @@ python tests/run_nbt_check.py       # NBT 差分（Python 编码 → 仓颉解�
 python tests/run_chunk_check.py     # 区块容器差分（Python 造 fixture → 仓颉解包 → 哈希比对）
 python tests/run_login_check.py     # 登录链路（mock 服务端 + mcjoin，含压缩与谎报长度）
 python tests/run_md5_check.py       # MD5 与离线 UUID（Python hashlib 出答案，逐字节比对）
+python tests/run_paper_live.py      # 对真实 Paper 服务端跑完整链路（服务端没起时自动跳过）
 ```
 
 `run_cangjie_e2e.py` 是 M0 的验收依据：它跑的是**仓颉编译出来的二进制**，
@@ -83,9 +88,12 @@ tools/mcping/build/mcping.exe 127.0.0.1 25566
 # 或连真实服务器
 tools/mcping/build/mcping.exe mc.hypixel.net 25565
 
-# 登录链路（对着 mock 走完 login → configuration → play 的入口）
+# 登录链路（对着 mock 走完 login → configuration → play，含 Join Game 与区块）
 python tests/mock_login.py 25566 256
 tools/mcjoin/build/mcjoin.exe 127.0.0.1 25566 Bot --protocol 767
+
+# 对着真实 Paper 服务端（先按 docs/04-本地服务端.md 起服务端）
+tools/mcjoin/build/mcjoin.exe 127.0.0.1 25565 CjBot --protocol 767 --capture runtime/capture
 ```
 
 ### 为什么有一个 Python 参照实现
@@ -106,6 +114,7 @@ mcproto/          协议核心（零平台依赖，PC 与鸿蒙共用）
   src/nbt.cj        NBT 读写（网络格式与传统格式）
   src/chunk.cj      调色板容器 / 区块 section（non-spanning 位打包）
   src/conn.cj       连接层：缓冲读取 / 帧切分 / 压缩开关
+  src/zlib.cj       inflate（解压）+ 合规的 stored deflate（发压包）
   src/digest.cj     MD5 / 离线 UUID（UUIDv3）
 server/           仓颉 MC 服务端                 [M2]
 client/           鸿蒙轻客户端                    [M4/P2]
@@ -113,12 +122,12 @@ tools/mcping/     协议探活 CLI                    [已交付]
 tools/zlibcheck/  inflate 验证器                  [已交付]
 tools/nbtcheck/   NBT 往返验证器                  [已交付]
 tools/chunkcheck/ 区块容器验证器                  [已交付]
-tools/mcjoin/     登录流程探针                    [已交付]
+tools/mcjoin/     登录流程探针（到 Play + 区块）    [已交付]
 tools/hashcheck/  摘要与离线 UUID 验证器          [已交付]
 tools/ref/        Python 参照实现                 [已交付]
 tests/            mock 服务端 + 七套测试
 scripts/          build.sh
-docs/             可行性分析 / 立项书 / 工具链 / 检索记录
+docs/             可行性分析 / 立项书 / 工具链 / 检索记录 / 本地服务端
 ```
 
 ---

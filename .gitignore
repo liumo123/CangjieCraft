@@ -39,3 +39,7 @@ local.properties
 world/
 logs/
 *.log
+
+# 本地服务端测试环境：jar、世界存档、抓包样本。
+# 都是几十到几百 MB，且世界数据属于服务端生成内容，不进仓库。
+runtime/

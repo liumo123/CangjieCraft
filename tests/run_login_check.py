@@ -71,16 +71,20 @@ def check_normal(name: str, threshold: int, want_compressed_min: int) -> list[st
         return fails
     out = proc.stdout
     for needle in ("SENT login_start", "LOGIN_OK name=Bot", "ACK login_acknowledged",
-                   "ACK finish_configuration", "CONFIG_DONE", "PLAY_REACHED"):
+                   "SENT client_settings", "SENT known_packs",
+                   "ACK finish_configuration", "CONFIG_DONE", "PLAY_REACHED",
+                   "JOIN_REST rest=0", "CHUNK x=0 z=0"):
         if needle not in out:
             fails.append(f"{name}: 输出缺少「{needle}」")
     if f"COMPRESSION {threshold}" not in out:
         fails.append(f"{name}: 未打印 COMPRESSION {threshold}")
     if errors:
         fails.append(f"{name}: mock 侧异常 {errors[0]}")
-    for needle in ("MOCK ack_login", "MOCK ack_config"):
-        if needle not in log:
-            fails.append(f"{name}: mock 未收到 {needle.split()[-1]}")
+    # log 里是整行文本（如 "MOCK client_settings locale=en_us"），所以按前缀匹配而不是全等
+    for needle in ("MOCK ack_login", "MOCK client_settings", "MOCK client_known_packs",
+                   "MOCK ack_config", "MOCK play_join_game", "MOCK play_chunk_data"):
+        if not any(ln.startswith(needle) for ln in log):
+            fails.append(f"{name}: mock 未记录「{needle}」")
 
     comp = stat_of(out, "compressed")
     plain = stat_of(out, "plain")
