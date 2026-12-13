@@ -88,6 +88,10 @@ public class Session {
     var itemSeq: Int64
     /** 背包 36 格：0..8 是快捷栏，9..35 是主背包。0 表示空。 */
     var inv: Array<Int64>
+    /** 每格的堆叠数量，与 inv 一一对应。放方块要扣数量，所以必须单独记。 */
+    var invCount: Array<Int64>
+    /** 快捷栏选中的格子（0..8）。放方块放的就是这一格里的东西。 */
+    var heldSlot: Int64
     /** 背包容器的 state id，客户端用它判断同步是否过期。 */
     var containerState: Int64
 
@@ -114,6 +118,8 @@ public class Session {
         this.drops = Array<Drop>()
         this.itemSeq = 0
         this.inv = Array<Int64>(36, repeat: 0)
+        this.invCount = Array<Int64>(36, repeat: 0)
+        this.heldSlot = 0
         this.containerState = 1
     }
 
@@ -504,6 +510,89 @@ public class Session {
     }
 
     /**
+     * 右键方块：把手里那一格的方块放到目标位置。
+     *
+     * 客户端会先本地预演一次放置，所以服务端要做的不是「执行」而是「承认」：
+     *   1. 回 ack（带客户端给的 sequence），否则客户端一直等确认；
+     *   2. 目标位置确实能放，就改世界 + 发 block_change，把预演钉成事实；
+     *   3. 手里那一格减一个，用 set_slot 同步回去。
+     *
+     * 少第 2 步，客户端会把方块收回去（或者自己骗自己，重进就没了）；
+     * 少第 3 步，方块可以无限复制。
+     *
+     * face 是「点中的是方块的哪一面」，目标格 = 点击格 + 那一面的法线：
+     * 0 下(-y)、1 上(+y)、2 北(-z)、3 南(+z)、4 西(-x)、5 东(+x)。
+     * 方向搞反的表现很直观——点地面，方块却掉到脚底下去了。
+     */
+    private func handlePlace(p: PacketIn): Unit {
+        let cur = p.cursor()
+        let hand = cur.readVarInt()
+        let _ = hand
+        let packed = cur.readLong()
+        let face = cur.readVarInt()
+        let _ = cur.readFloat()   // cursorX：点在这一面上的相对位置，放置判定用不到
+        let _ = cur.readFloat()   // cursorY
+        let _ = cur.readFloat()   // cursorZ
+        let _ = cur.readByte()    // insideBlock：光标是否在方块内部
+        let seq = cur.readVarInt()
+
+        let ackBody = ByteSink(capacity: 8)
+        ackBody.writeVarInt(seq)
+        this.conn.writePacket(ID_PLAY_ACK_DIGGING, ackBody)
+
+        let slot = this.heldSlot
+        if (this.invCount[slot] <= 0) {
+            return
+        }
+        let state = placeStateForItem(this.inv[slot])
+        if (state == 0) {
+            return
+        }
+
+        var x = unpackPosX(packed)
+        var y = unpackPosY(packed)
+        var z = unpackPosZ(packed)
+        if (face == 0) {
+            y = y - 1
+        } else if (face == 1) {
+            y = y + 1
+        } else if (face == 2) {
+            z = z - 1
+        } else if (face == 3) {
+            z = z + 1
+        } else if (face == 4) {
+            x = x - 1
+        } else if (face == 5) {
+            x = x + 1
+        } else {
+            return
+        }
+
+        // 越界直接拒绝：y 超出世界高度时客户端会崩，不是断线那种崩
+        if (y < this.world.minY || y >= this.world.minY + this.world.height) {
+            return
+        }
+        // 目标格必须是空气，不然就是把两块方块摞在同一格里
+        if (this.world.blockAt(x, y, z) != AIR) {
+            return
+        }
+
+        this.world.setBlock(x, y, z, state)
+        let b = ByteSink(capacity: 16)
+        b.writeLong(packPosition(x, y, z))
+        b.writeVarInt(state)
+        this.conn.writePacket(ID_PLAY_BLOCK_CHANGE, b)
+
+        this.invCount[slot] = this.invCount[slot] - 1
+        if (this.invCount[slot] <= 0) {
+            this.inv[slot] = 0
+        }
+        this.sendSlot(slot)
+        log("[${this.peer}] 放下方块 ${state} 于 (${x},${y},${z})，第 ${slot} 格还剩 ${this.invCount[slot]} 个")
+    }
+
+
+    /**
      * 把挖掉的方块变成地上的物品实体。
      *
      * 三步缺一不可：spawn_entity 生成实体、entity_metadata 说明它是什么物品、
@@ -589,6 +678,30 @@ public class Session {
     }
 
     /**
+     * 把背包第 i 格的当前内容发给客户端。
+     *
+     * 数量写 0 就等于「清空这一格」，此时后面的物品 id 与组件计数一个字节都不用写。
+     * 多写会怎样？不会当场断线，但客户端会把后面的字节当成下一格的开始，
+     * 整个背包从此错位。
+     */
+    private func sendSlot(i: Int64): Unit {
+        let ss = ByteSink(capacity: 32)
+        ss.writeByte(0u8)                  // windowId 0 = 玩家背包
+        ss.writeVarInt(this.containerState)
+        ss.writeUShort(this.menuSlot(i))
+        let n = this.invCount[i]
+        if (n <= 0) {
+            ss.writeVarInt(0)
+        } else {
+            ss.writeVarInt(n)
+            ss.writeVarInt(this.inv[i])
+            ss.writeVarInt(0)              // 增加的组件数
+            ss.writeVarInt(0)              // 移除的组件数
+        }
+        this.conn.writePacket(ID_PLAY_SET_SLOT, ss)
+    }
+
+    /**
      * 捡东西。
      *
      * 客户端不会自己捡：物品是服务端持有的实体，靠近判定也在服务端。
@@ -620,26 +733,36 @@ public class Session {
             de.writeVarInt(d.eid)
             this.conn.writePacket(ID_PLAY_ENTITY_DESTROY, de)
 
+            // 先往已有的同类堆里塞，塞不下再找空格。
+            // 不做这一步也能玩，只是挖一片草地会看到快捷栏被一格一格啃干净。
             var slot: Int64 = -1
+            var newCount = d.count
             for (i in 0..36) {
-                if (this.inv[i] == 0) {
+                if (this.inv[i] == d.itemId && this.invCount[i] > 0 && this.invCount[i] < 64) {
                     slot = i
+                    newCount = this.invCount[i] + d.count
+                    if (newCount > 64) {
+                        newCount = 64
+                    }
                     break
+                }
+            }
+            if (slot < 0) {
+                for (i in 0..36) {
+                    if (this.invCount[i] <= 0) {
+                        slot = i
+                        break
+                    }
                 }
             }
             if (slot >= 0) {
                 this.inv[slot] = d.itemId
-                let ss = ByteSink(capacity: 32)
-                ss.writeByte(0u8)
-                ss.writeVarInt(this.containerState)
-                ss.writeUShort(this.menuSlot(slot))
-                ss.writeVarInt(d.count)
-                ss.writeVarInt(d.itemId)
-                ss.writeVarInt(0)
-                ss.writeVarInt(0)
-                this.conn.writePacket(ID_PLAY_SET_SLOT, ss)
+                this.invCount[slot] = newCount
+                this.sendSlot(slot)
+                log("[${this.peer}] 捡起物品 ${d.itemId}，第 ${slot} 格变成 ${newCount} 个")
+            } else {
+                log("[${this.peer}] 背包满了，物品 ${d.itemId} 没地方放")
             }
-            log("[${this.peer}] 捡起物品 ${d.itemId}，放进第 ${slot} 格")
         }
         this.drops = keep.toArray()
     }
@@ -710,6 +833,18 @@ public class Session {
                 let _ = locale
             } else if (p.id == ID_PLAY_BLOCK_DIG) {
                 this.handleDig(p)
+            } else if (p.id == ID_PLAY_USE_ITEM_ON) {
+                this.handlePlace(p)
+            } else if (p.id == ID_PLAY_HELD_ITEM_SLOT) {
+                // 滚轮 / 数字键换快捷栏。协议里是 i16，副手是 -1，按无符号读会变成 65535，
+                // 所以下面用之前必须挡住越界，不能直接拿去索引背包。
+                let cur = p.cursor()
+                let raw = cur.readUShort()
+                if (raw < 9) {
+                    this.heldSlot = Int64(raw)
+                }
+            } else if (p.id == ID_PLAY_SWING || p.id == ID_PLAY_USE_ITEM) {
+                // 挥手和「对着空气右键」都不改变世界，认了就够
             } else {
                 // 未知包一律忽略：M2 只要求「站得住、能走动」
             }

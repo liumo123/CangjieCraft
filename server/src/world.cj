@@ -32,6 +32,41 @@ public let STONE: Int64 = 1
  * 都自带一层雪，远看像雪原。这个错只能靠眼睛发现，靠日志发现不了。
  */
 public let GRASS_BLOCK: Int64 = 9
+/**
+ * 泥土与圆石。
+ *
+ * 同样是查 blocks.json 的全局方块状态 id：dirt 是 10、cobblestone 是 14。
+ * 这两个只在「放置」时用得上——玩家挖草得到泥土，再把泥土放回去时，
+ * 放的必须是泥土方块（10）而不是草方块（9），否则一块土放下去会长出草。
+ */
+public let DIRT: Int64 = 10
+public let COBBLESTONE: Int64 = 14
+
+/**
+ * 手里的物品能放成哪一格方块。
+ *
+ * 这里是物品 id → 方块状态 id 的翻译，两套编号毫不相干：
+ * 物品 dirt=28，而方块 dirt=10；物品 grass_block=27，方块 grass_block=9。
+ * 直接把物品 id 当方块 id 填进去不会断线，只会放出一格毫不相干的方块，
+ * 所以这张表必须对着 registries.json 和 blocks.json 各查一遍。
+ *
+ * 返回 0 表示这个东西不能当方块放（工具、食物之类）。
+ */
+public func placeStateForItem(itemId: Int64): Int64 {
+    if (itemId == 1) {
+        return STONE           // stone
+    }
+    if (itemId == 27) {
+        return GRASS_BLOCK     // grass_block
+    }
+    if (itemId == 28) {
+        return DIRT            // dirt
+    }
+    if (itemId == 35) {
+        return COBBLESTONE     // cobblestone
+    }
+    return 0
+}
 
 /*
  * 方块被挖掉之后掉什么。
@@ -65,8 +100,12 @@ public class FlatWorld {
     /** 玩家改过的方块：key 是世界坐标打包，value 是方块状态 ID。 */
     private let lock = Mutex()
     private let overrides = HashMap<Int64, Int64>()
+    /** 被动过的最高的那一格的 y。高度图从它开始往下扫，不用每次扫 384 格。 */
+    private var topY: Int64
 
-    public init() {}
+    public init() {
+        this.topY = this.groundY
+    }
 
     public func spawnX(): Float64 {
         return 0.5
@@ -110,6 +149,9 @@ public class FlatWorld {
         let k = this.key(x, y, z)
         synchronized(this.lock) {
             this.overrides[k] = id
+            if (id != AIR && y > this.topY) {
+                this.topY = y
+            }
         }
         return old
     }
@@ -126,11 +168,19 @@ public class FlatWorld {
     /**
      * 高度图的一列：最高非空气方块的 y 加一，再减去 min_y。
      *
-     * 只从 groundY 往下扫。现在不支持放置方块，所以最高点不会超过 groundY；
-     * 等支持放置以后，这里要改成从世界顶往下扫。
+     * 起点不是世界顶端而是 topY——被玩家改动过的最高一层。
+     * 默认地形最高就到 groundY，从 384 格顶往下扫等于白扫 300 多次；
+     * 但也不能固定从 groundY 开始，否则玩家在头顶垫的方块不会进高度图，
+     * 客户端那边会把它当成「不该有东西的地方」，光照和碰撞都会怪。
      */
     private func heightAt(wx: Int64, wz: Int64): Int64 {
-        var y = this.groundY
+        var start = this.groundY
+        synchronized(this.lock) {
+            if (this.topY > start) {
+                start = this.topY
+            }
+        }
+        var y = start
         while (y >= this.minY) {
             if (this.blockAt(wx, y, wz) != AIR) {
                 return y + 1 - this.minY

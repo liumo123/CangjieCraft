@@ -109,6 +109,24 @@ public let ID_PLAY_CLIENT_COMMAND: Int64 = 0x09
 public let ID_PLAY_SETTINGS: Int64 = 0x0a
 /** 挖掘 / 丢弃 / 换手都走这个包，靠 status 字段区分。 */
 public let ID_PLAY_BLOCK_DIG: Int64 = 0x24
+/**
+ * 右键方块（放置）。官方名 use_item_on。
+ *
+ * 字段顺序：hand(VarInt) + location(Packed Position) + direction(VarInt)
+ *   + cursorX/Y/Z(f32) + insideBlock(bool) + sequence(VarInt)。
+ * 最后那个 sequence 和挖掘共用一套确认机制，回 ack 必须带上它。
+ *
+ * 这个 ID 有两处独立真值交叉核对过：runtime/mcdata/protocol.json 的
+ * play.toServer mapper 里是 block_place=0x38，Paper 的 generated/reports/packets.json
+ * 里 minecraft:use_item_on 也是 0x38。
+ */
+public let ID_PLAY_USE_ITEM_ON: Int64 = 0x38
+/** 右键空气。放置不成功时会落到这个包里，认了但不做事。 */
+public let ID_PLAY_USE_ITEM: Int64 = 0x39
+/** 快捷栏选中的格子变了，后面放方块要知道手里是哪一格。 */
+public let ID_PLAY_HELD_ITEM_SLOT: Int64 = 0x2f
+/** 挥手动画。客户端本地已经播过，服务端不需要广播给自己。 */
+public let ID_PLAY_SWING: Int64 = 0x36
 
 /** Packed Position：x 占高 26 位，z 占中间 26 位，y 占低 12 位（有符号）。 */
 public func packPosition(x: Int64, y: Int64, z: Int64): Int64 {
