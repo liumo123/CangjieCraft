@@ -68,6 +68,22 @@ public let ID_PLAY_HELD_ITEM: Int64 = 0x53
 public let ID_PLAY_ABILITIES: Int64 = 0x38
 public let ID_PLAY_SIMULATION_DISTANCE: Int64 = 0x62
 public let ID_PLAY_SYSTEM_CHAT: Int64 = 0x6c
+/**
+ * 死亡画面。
+ *
+ * Paper 的 packets.json 里叫 minecraft:player_combat_kill，0x3c。
+ * 内容是「实体 id + 死因文本」，没有「是否显示重生按钮」那个布尔了——
+ * 1.20 之后那个字段挪到了 Join Game 的 enable respawn screen 里。
+ */
+public let ID_PLAY_COMBAT_DIE: Int64 = 0x3c
+/**
+ * 重生。
+ *
+ * 0x47。内容和 Join Game 的「世界状态」那一段几乎一样（SpawnInfo），
+ * 末尾多一个字节说明要不要保留实体属性。客户端收到它会丢掉整个已加载的世界，
+ * 所以后面必须跟着重新发区块，否则玩家重生在空世界里。
+ */
+public let ID_PLAY_RESPAWN: Int64 = 0x47
 /** 单格方块变更。挖掉方块后必须发它，否则客户端只是「预演」，重进就复原。 */
 public let ID_PLAY_BLOCK_CHANGE: Int64 = 0x09
 /**

@@ -101,6 +101,8 @@ public class Session {
     var onGround: Bool
     /** 血量。原版上限 20（10 颗心），摔一次掉的是整数点。 */
     var health: Float32
+    /** 已经发了死亡画面、在等客户端点「重生」。这期间一切伤害都不结算。 */
+    var dead: Bool
     /** 背包容器的 state id，客户端用它判断同步是否过期。 */
     var containerState: Int64
 
@@ -133,6 +135,7 @@ public class Session {
         this.fallDistance = 0.0
         this.onGround = false
         this.health = 20.0
+        this.dead = false
         this.containerState = 1
     }
 
@@ -817,13 +820,21 @@ public class Session {
      * 自己的 state id 是几；之后单格更新才不会被当成过期消息丢掉。
      */
     private func sendInventory(): Unit {
-        let s = ByteSink(capacity: 64)
+        let s = ByteSink(capacity: 96)
         s.writeByte(0u8)              // windowId 0 = 玩家背包
         s.writeVarInt(this.containerState)
         s.writeVarInt(46)             // 槽数量
         var i = 0
         while (i < 46) {
-            s.writeVarInt(0)          // 空槽：数量 0 就够，后面不用再写
+            // 0..35 是背包内容，36..45 是合成格/盔甲/副手，我们不实现，一律空
+            if (i < 36 && this.invCount[i] > 0 && this.inv[i] != 0) {
+                s.writeVarInt(this.invCount[i])
+                s.writeVarInt(this.inv[i])
+                s.writeVarInt(0)      // 增加的组件数
+                s.writeVarInt(0)      // 移除的组件数
+            } else {
+                s.writeVarInt(0)      // 空槽：数量 0 就够，后面不用再写
+            }
             i = i + 1
         }
         s.writeVarInt(0)              // 光标上的物品
@@ -869,7 +880,9 @@ public class Session {
      * 这里每收到一个客户端包就跑一次，够用了——真客户端每 tick 都会发包。
      */
     private func pickupItems(): Unit {
-        if (this.drops.size == 0) {
+        // 死人不能捡东西：死亡时倒出来的那堆正好落在脚下，
+        // 不挡住会在同一 tick 被自己捡回去，等于白掉。
+        if (this.dead || this.drops.size == 0) {
             return
         }
         let now = this.elapsedMs()
@@ -947,7 +960,7 @@ public class Session {
         } else {
             if (this.fallDistance > 3.0) {
                 let dmg = Float32(ceil(this.fallDistance - 3.0))
-                this.damage(dmg, "摔落 ${this.fallDistance}")
+                this.damage(dmg, "摔落，落差 ${Int64(this.fallDistance)} 格")
             }
             this.fallDistance = 0.0
         }
@@ -964,18 +977,14 @@ public class Session {
      * 那是另一个坑。
      */
     private func damage(amount: Float32, reason: String): Unit {
-        if (this.health <= 0.0) {
+        if (this.dead || this.health <= 0.0) {
             return
         }
         this.health = this.health - amount
         if (this.health < 0.0) {
             this.health = 0.0
         }
-        let h = ByteSink(capacity: 16)
-        h.writeFloat(this.health)
-        h.writeVarInt(20)     // 食物
-        h.writeFloat(5.0)     // 饱和度
-        this.conn.writePacket(ID_PLAY_UPDATE_HEALTH, h)
+        this.sendHealth()
 
         let e = ByteSink(capacity: 8)
         e.writeInt(this.entityId)
@@ -983,8 +992,114 @@ public class Session {
         this.conn.writePacket(ID_PLAY_ENTITY_STATUS, e)
         log("[${this.peer}] ${reason}，受伤 ${amount}，剩 ${this.health}")
         if (this.health <= 0.0) {
-            log("[${this.peer}] 血量归零（死亡界面与重生还没接）")
+            this.die(reason)
         }
+    }
+
+    /**
+     * 血量与饥饿条。
+     *
+     * 食物和饱和度写死满值——没有饥饿系统，写 0 客户端会立刻开始饿到掉血，
+     * 那是另一个坑。
+     */
+    private func sendHealth(): Unit {
+        let h = ByteSink(capacity: 16)
+        h.writeFloat(this.health)
+        h.writeVarInt(20)     // 食物
+        h.writeFloat(5.0)     // 饱和度
+        this.conn.writePacket(ID_PLAY_UPDATE_HEALTH, h)
+    }
+
+    /**
+     * 死亡。
+     *
+     * 只发 combat_die 就够让客户端弹出死亡画面，它自己会显示「你死了！」和重生按钮。
+     * 但玩家点按钮时客户端会发 client_command(0)，服务端不回 respawn，
+     * 界面就会一直卡在那儿——所以真正把玩家送回出生点的是 respawn()，不是这里。
+     *
+     * 死因文本是一个 NBT 文本组件。这里用最朴素的 {"text": ...}，
+     * 原版用的是 translatable（death.attack.fall 之类），要带本地化键和参数，
+     * 单人服没必要。
+     */
+    private func die(reason: String): Unit {
+        this.dead = true
+        this.dropInventoryOnDeath()
+
+        let s = ByteSink(capacity: 64)
+        s.writeVarInt(this.entityId)
+        nbtWriteNetwork(s, NbtCompound([("text", NbtString("你死于${reason}"))]))
+        this.conn.writePacket(ID_PLAY_COMBAT_DIE, s)
+        log("[${this.peer}] 死亡（${reason}），等客户端请求重生")
+    }
+
+    /**
+     * 死亡时把背包倒在地上。
+     *
+     * 生存模式才掉：创造模式掉一地东西是错的。倒完之后背包清空，
+     * 不然重生后东西还在，等于死亡没有任何代价。
+     */
+    private func dropInventoryOnDeath(): Unit {
+        if (this.cfg.gamemode == 1) {
+            return
+        }
+        let x = this.posX
+        let y = this.posY + 1.0
+        let z = this.posZ
+        for (i in 0..36) {
+            if (this.invCount[i] <= 0 || this.inv[i] == 0) {
+                continue
+            }
+            this.spawnItem(x, y, z, this.inv[i], this.invCount[i], 0.0, 3.0, 0.0)
+            log("[${this.peer}] 死亡掉落 ${this.invCount[i]} 个物品 ${this.inv[i]}（第 ${i} 格）")
+            this.inv[i] = 0
+            this.invCount[i] = 0
+            this.sendSlot(i)
+        }
+    }
+
+    /**
+     * 重生：把玩家送回出生点，并且真的把世界重新铺一遍。
+     *
+     * 顺序不能改。客户端收到 respawn 的第一件事是把已加载的区块全丢掉，
+     * 所以后面必须补 view position + 整批区块 + 位置包，否则玩家会重生在一片空气里
+     * 往下掉。这和进服时「区块要在位置包之前」是同一条规矩。
+     *
+     * 背包也要整份重发：客户端换了一个新的玩家实体，旧的槽位缓存不再作数。
+     */
+    private func respawn(): Unit {
+        if (!this.dead) {
+            return
+        }
+        this.dead = false
+        this.health = 20.0
+        this.fallDistance = 0.0
+        this.onGround = false
+        this.posX = this.world.spawnX()
+        this.posY = Float64(this.world.standY)
+        this.posZ = this.world.spawnZ()
+        this.lastY = this.posY
+        this.yaw = 0.0
+        this.pitch = 0.0
+        this.heldSlot = 0
+
+        let s = ByteSink(capacity: 64)
+        s.writeVarInt(0)                      // dimension type 下标（注册表只有一项）
+        s.writeString("minecraft:overworld")  // dimension name
+        s.writeLong(0)                        // hashed seed
+        s.writeByte(UInt8(this.cfg.gamemode))
+        s.writeByte(0xFFu8)                   // previous gamemode：没有
+        s.writeBool(false)                    // is debug
+        s.writeBool(true)                     // is flat
+        s.writeBool(false)                    // 死点坐标：不发，重生后不显示「上次死亡位置」
+        s.writeVarInt(0)                      // portal cooldown
+        s.writeByte(0u8)                      // 不保留旧实体属性：血量回到默认满值
+        this.conn.writePacket(ID_PLAY_RESPAWN, s)
+
+        this.sendInventory()
+        this.sendHealth()
+        this.sendChunks()
+        this.sendPosition()
+        log("[${this.peer}] 已重生到 (${this.posX},${this.posY},${this.posZ})，血量 ${this.health}")
     }
 
     private func sendKeepAlive(): Unit {        this.keepAliveId = this.keepAliveId + 1
@@ -1051,17 +1166,22 @@ public class Session {
             } else if (p.id == ID_PLAY_CLIENT_COMMAND) {
                 let cur = p.cursor()
                 let action = cur.readVarInt()
+                // 0 = perform_respawn（点死亡画面上的按钮），1 = request_stats（F3 那个）
                 if (action == 0) {
-                    log("[${this.peer}] 客户端请求重生")
+                    this.respawn()
                 }
             } else if (p.id == ID_PLAY_SETTINGS) {
                 let cur = p.cursor()
                 let locale = cur.readString()
                 let _ = locale
             } else if (p.id == ID_PLAY_BLOCK_DIG) {
-                this.handleDig(p)
+                if (!this.dead) {
+                    this.handleDig(p)
+                }
             } else if (p.id == ID_PLAY_USE_ITEM_ON) {
-                this.handlePlace(p)
+                if (!this.dead) {
+                    this.handlePlace(p)
+                }
             } else if (p.id == ID_PLAY_HELD_ITEM_SLOT) {
                 // 滚轮 / 数字键换快捷栏。协议里是 i16，副手是 -1，按无符号读会变成 65535，
                 // 所以下面用之前必须挡住越界，不能直接拿去索引背包。
