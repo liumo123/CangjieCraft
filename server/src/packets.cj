@@ -33,7 +33,11 @@ public let ID_CONFIG_FEATURE_FLAGS: Int64 = 0x0c
 public let ID_CONFIG_TAGS: Int64 = 0x0d
 public let ID_CONFIG_KNOWN_PACKS: Int64 = 0x0e
 // —— 配置（C->S）——
+// 注意这两个方向不是同一套 ID：S->C 的 0x01 custom_payload 对应 C->S 的 0x02。
+// 真客户端会在配置阶段发自己的 brand，用错方向的常量会把它认成 disconnect，
+// 于是服务端以为客户端要走，实际上客户端还在等注册表。
 public let ID_CONFIG_SETTINGS: Int64 = 0x00
+public let ID_CONFIG_CLIENT_CUSTOM_PAYLOAD: Int64 = 0x02
 public let ID_CONFIG_ACK_FINISH: Int64 = 0x03
 public let ID_CONFIG_ACK_KEEP_ALIVE: Int64 = 0x04
 public let ID_CONFIG_SELECT_KNOWN_PACKS: Int64 = 0x07
@@ -41,6 +45,16 @@ public let ID_CONFIG_SELECT_KNOWN_PACKS: Int64 = 0x07
 // —— 游玩（S->C）——
 public let ID_PLAY_LOGIN: Int64 = 0x2b
 public let ID_PLAY_MAP_CHUNK: Int64 = 0x27
+/**
+ * 区块批次。
+ *
+ * 1.21 的区块是成批发的：batch_start → 若干 map_chunk → batch_finished(数量)。
+ * 客户端靠它知道「还有多少区块在路上」，在此期间停在加载界面。
+ * 不发这两个包，客户端会认为没有区块要收，立刻开始物理模拟，
+ * 于是玩家在区块处理完之前就掉下去了。
+ */
+public let ID_PLAY_CHUNK_BATCH_START: Int64 = 0x0d
+public let ID_PLAY_CHUNK_BATCH_FINISHED: Int64 = 0x0c
 public let ID_PLAY_POSITION: Int64 = 0x40
 public let ID_PLAY_VIEW_POSITION: Int64 = 0x54
 public let ID_PLAY_VIEW_DISTANCE: Int64 = 0x55
@@ -54,6 +68,36 @@ public let ID_PLAY_HELD_ITEM: Int64 = 0x53
 public let ID_PLAY_ABILITIES: Int64 = 0x38
 public let ID_PLAY_SIMULATION_DISTANCE: Int64 = 0x62
 public let ID_PLAY_SYSTEM_CHAT: Int64 = 0x6c
+/** 单格方块变更。挖掉方块后必须发它，否则客户端只是「预演」，重进就复原。 */
+public let ID_PLAY_BLOCK_CHANGE: Int64 = 0x09
+/**
+ * 挖掘确认。
+ *
+ * 客户端挖方块时先本地预演，同时把这次预演的序号放在 block_dig 里。
+ * 服务端用同一个序号回一个 ack，客户端才把预演结果当真。
+ * 不回的话方块看起来是挖掉了，但那只是本地幻觉，服务端从没承认过。
+ */
+public let ID_PLAY_ACK_DIGGING: Int64 = 0x05
+/** 生成实体。掉落的物品就是用它发出来的。 */
+public let ID_PLAY_SPAWN_ENTITY: Int64 = 0x01
+/** 实体数据。物品实体靠它带上「我是什么物品」。 */
+public let ID_PLAY_ENTITY_METADATA: Int64 = 0x58
+/** 实体被移除。 */
+public let ID_PLAY_ENTITY_DESTROY: Int64 = 0x42
+/** 物品被捡起。 */
+public let ID_PLAY_COLLECT: Int64 = 0x6f
+/** 单个背包格更新。 */
+public let ID_PLAY_SET_SLOT: Int64 = 0x15
+/** 整个背包。进服时发一次，把背包的 state id 和服务端对齐。 */
+public let ID_PLAY_WINDOW_ITEMS: Int64 = 0x13
+
+/**
+ * 物品实体的类型 id 与「物品」这一项数据的下标，取自 vanilla 的
+ * generated/reports/registries.json 和一次真实掉落抓包，不是猜的。
+ */
+public let ENTITY_TYPE_ITEM: Int64 = 58
+public let ITEM_METADATA_INDEX: Int64 = 8
+public let METADATA_TYPE_SLOT: Int64 = 7
 
 // —— 游玩（C->S）——
 public let ID_PLAY_ACK_KEEP_ALIVE: Int64 = 0x18
@@ -63,8 +107,23 @@ public let ID_PLAY_SET_LOOK: Int64 = 0x1c
 public let ID_PLAY_SET_FLYING: Int64 = 0x1d
 public let ID_PLAY_CLIENT_COMMAND: Int64 = 0x09
 public let ID_PLAY_SETTINGS: Int64 = 0x0a
+/** 挖掘 / 丢弃 / 换手都走这个包，靠 status 字段区分。 */
+public let ID_PLAY_BLOCK_DIG: Int64 = 0x24
 
 /** Packed Position：x 占高 26 位，z 占中间 26 位，y 占低 12 位（有符号）。 */
 public func packPosition(x: Int64, y: Int64, z: Int64): Int64 {
     return ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)
+}
+
+/** 从 Packed Position 里取回坐标。右移是符号位的算术移位，所以要先对齐再右移。 */
+public func unpackPosX(packed: Int64): Int64 {
+    return packed >> 38
+}
+
+public func unpackPosZ(packed: Int64): Int64 {
+    return (packed << 26) >> 38
+}
+
+public func unpackPosY(packed: Int64): Int64 {
+    return (packed << 52) >> 52
 }

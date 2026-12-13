@@ -168,17 +168,20 @@ bash scripts/build.sh
 - Configuration：11 张注册表 + Feature Flags + Update Tags，全量照 Paper 回放
 - Play：Join Game、玩家列表、9×9 区块（平坦地形，石头 4 层 + 草 1 层）、
   天空光给满、初始位置、Game Event 关卡加载完成、5 秒一次心跳
+- 挖方块：回挖掘确认、方块真的消失、掉出物品实体（石头掉圆石，草方块掉泥土）、
+  走过去能捡进背包、重登后挖过的地方还是空的
 
 自测不用开游戏：
 
 ```bash
 python tests/run_server_check.py        # 起服务端 + mcjoin 探针跑一遍完整链路
+python tests/run_dig_check.py           # 挖 → 掉落 → 拾取 → 重登仍在
 ```
 
 还没做：
 
 - 正版登录的 RSA/AES 握手，所以公网上的服务器连不进来
-- 方块交互、聊天、多玩家（M3）
+- 放置方块、物品重力与堆叠、多玩家同步、聊天（M3）
 - 方块光、地形起伏、实体
 - **真客户端渲染验证**：仓库里没有客户端，这一步只能人开游戏看
 

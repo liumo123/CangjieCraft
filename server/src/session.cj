@@ -2,6 +2,7 @@ package server
 
 import std.net.*
 import std.time.*
+import std.collection.*
 import mcproto.*
 
 /*
@@ -12,21 +13,46 @@ import mcproto.*
  * 同一个数字 0x03 在登录阶段是 Login Acknowledged，在配置阶段是 Finish Configuration。
  */
 
+/** 掉在地上还没被捡走的物品。 */
+public class Drop {
+    public let eid: Int64
+    public let x: Float64
+    public let y: Float64
+    public let z: Float64
+    public let itemId: Int64
+    public let count: Int64
+    public let spawnedAt: Int64
+
+    public init(eid: Int64, x: Float64, y: Float64, z: Float64,
+                itemId: Int64, count: Int64, spawnedAt: Int64) {
+        this.eid = eid
+        this.x = x
+        this.y = y
+        this.z = z
+        this.itemId = itemId
+        this.count = count
+        this.spawnedAt = spawnedAt
+    }
+}
+
 public class ServerConfig {
     public let motd: String
     public let maxPlayers: Int64
     public let viewDistance: Int64
     public let simulationDistance: Int64
     public let compressionThreshold: Int64
+    /** 0 生存、1 创造，与协议里的 gamemode 取值一致。 */
+    public let gamemode: Int64
 
     public init(motd!: String = "CangjieCraft dev server", maxPlayers!: Int64 = 8,
                 viewDistance!: Int64 = 4, simulationDistance!: Int64 = 4,
-                compressionThreshold!: Int64 = 256) {
+                compressionThreshold!: Int64 = 256, gamemode!: Int64 = 0) {
         this.motd = motd
         this.maxPlayers = maxPlayers
         this.viewDistance = viewDistance
         this.simulationDistance = simulationDistance
         this.compressionThreshold = compressionThreshold
+        this.gamemode = gamemode
     }
 }
 
@@ -56,6 +82,14 @@ public class Session {
     var keepAliveId: Int64
     var lastKeepAliveAt: Int64
     var playTicks: Int64
+    /** 地上的掉落物，只在服务端记着，捡到才发给客户端。 */
+    var drops: Array<Drop>
+    /** 掉落物实体 id 的序号，从 100000 起，避开玩家和原版实体的 id。 */
+    var itemSeq: Int64
+    /** 背包 36 格：0..8 是快捷栏，9..35 是主背包。0 表示空。 */
+    var inv: Array<Int64>
+    /** 背包容器的 state id，客户端用它判断同步是否过期。 */
+    var containerState: Int64
 
     public init(sock: TcpSocket, peer: String, world: FlatWorld, cfg: ServerConfig) {
         this.conn = Conn(sock, peer: peer)
@@ -77,6 +111,10 @@ public class Session {
         this.keepAliveId = 0
         this.lastKeepAliveAt = 0
         this.playTicks = 0
+        this.drops = Array<Drop>()
+        this.itemSeq = 0
+        this.inv = Array<Int64>(36, repeat: 0)
+        this.containerState = 1
     }
 
     public func close(): Unit {
@@ -94,7 +132,9 @@ public class Session {
                 return
             }
             if (this.doLogin()) {
-                this.doConfiguration()
+                if (!this.doConfiguration()) {
+                    return
+                }
                 this.doPlay()
             }
         } catch (e: Exception) {
@@ -196,8 +236,13 @@ public class Session {
      *
      * 客户端先报自己的设置，再回一个 Select Known Packs。服务端在这之后把注册表
      * 全发一遍，然后发 Finish Configuration。没收到客户端的 Finish 就不能进 Play。
+     *
+     * 返回值必须看：只有客户端回了 Finish Configuration 才算配置完成。
+     * 提前 return 而没有拦住 doPlay，会让 Join Game 在客户端还处于配置阶段时到达，
+     * 客户端那边报的是「Received unknown packet id 43」，看起来像包 ID 写错，
+     * 实际是阶段没对齐。
      */
-    private func doConfiguration(): Unit {
+    private func doConfiguration(): Bool {
         // 先问客户端认识哪些数据包（离线自建服不需要它认识任何包）
         let kn = ByteSink(capacity: 8)
         kn.writeVarInt(0)
@@ -217,19 +262,25 @@ public class Session {
                     this.sendRegistries()
                     sentRegistries = true
                 }
+            } else if (p.id == ID_CONFIG_CLIENT_CUSTOM_PAYLOAD) {
+                // 客户端也会发 brand。这不是断开，忽略即可。
+                let cur = p.cursor()
+                var channel = ""
+                if (cur.remaining() > 0) {
+                    channel = cur.readString()
+                }
+                log("[${this.peer}] 客户端 payload ${channel} ${cur.remaining()} 字节")
             } else if (p.id == ID_CONFIG_ACK_KEEP_ALIVE) {
                 let _ = p.cursor().readLong()
             } else if (p.id == ID_CONFIG_ACK_FINISH) {
                 this.state = STATE_PLAY
                 log("[${this.peer}] 配置完成，进入 Play")
-                return
-            } else if (p.id == ID_CONFIG_DISCONNECT) {
-                log("[${this.peer}] 客户端在配置阶段断开")
-                return
+                return true
             } else {
                 log("[${this.peer}] 配置阶段忽略包 0x${p.id} (${p.body.size} 字节)")
             }
         }
+        return false
     }
 
     /**
@@ -255,22 +306,25 @@ public class Session {
     /**
      * 进入 Play 的第一批包。
      *
-     * 顺序照 Paper 抄。五个包必须自己造（进服、位置、聊天、玩家列表、区块），
-     * 其余从抓包回放。最容易出事的是 Game Event 里那条「关卡加载完成」：
-     * 客户端收不到它就一直卡在「加载地形中」，不管区块发了多少。
+     * 顺序照 Paper 抄，只有一处不同：位置包挪到区块之后。
+     *
+     * 位置包一旦到达，客户端就开始物理模拟。如果那时区块还没处理完，
+     * 玩家会在空气里自由落体，等区块到了人已经在世界下方了，于是一直往下掉。
+     * 放在区块之后，玩家一出现就站在地面上。
      */
     private func doPlay(): Unit {
         let packs = playPackets()
 
         this.sendJoinGame()
         this.replay(packs, 0, 26)   // difficulty / abilities / held item / recipes / entity event
-        this.sendPosition()
         this.replay(packs, 26, 28)  // server data
         this.sendPlayerInfo()
+        this.sendInventory()
         this.replay(packs, 29, 35)  // view / sim / center chunk / world border / time
         this.sendSpawnPosition()
         this.replay(packs, 36, 48)  // game event / 背包 / 命令 / 属性 / 血量 / 音效
         this.sendChunks()
+        this.sendPosition()
 
         log("[${this.peer}] 已进入世界，等待客户端走动")
         this.playLoop()
@@ -306,7 +360,7 @@ public class Session {
         s.writeVarInt(0)
         s.writeString("minecraft:overworld") // dimension name
         s.writeLong(0)     // hashed seed
-        s.writeByte(0u8)   // gamemode：生存
+        s.writeByte(UInt8(this.cfg.gamemode)) // gamemode
         s.writeByte(0xFFu8) // previous gamemode：没有
         s.writeBool(false) // is debug
         s.writeBool(true)  // is flat：地形是平的
@@ -324,7 +378,7 @@ public class Session {
         s.writeString(this.playerName)
         s.writeVarInt(0)   // properties
         s.writeByte(0u8)   // initialize chat：没有
-        s.writeVarInt(0)   // gamemode
+        s.writeVarInt(this.cfg.gamemode) // gamemode
         s.writeBool(true)  // listed
         s.writeVarInt(0)   // latency
         s.writeByte(0u8)   // display name：沿用昵称
@@ -338,7 +392,13 @@ public class Session {
     }
 
 
-    /** 玩家所在区块及其周围一圈圈发出去。 */
+    /**
+     * 玩家所在区块及其周围一圈圈发出去。
+     *
+     * 用 chunk batch 包起来：start 之后客户端进入「等区块」状态，
+     * finished 里带上数量，客户端据此知道批次结束、可以退出加载界面。
+     * 没有这对包，客户端不等区块就开始 tick，玩家会直接掉进虚空。
+     */
     private func sendChunks(): Unit {
         let cx = Int64(this.posX) / 16
         let cz = Int64(this.posZ) / 16
@@ -346,6 +406,8 @@ public class Session {
         center.writeVarInt(cx)
         center.writeVarInt(cz)
         this.conn.writePacket(ID_PLAY_VIEW_POSITION, center)
+
+        this.conn.writeEmpty(ID_PLAY_CHUNK_BATCH_START)
 
         let r = this.cfg.viewDistance
         var sent: Int64 = 0
@@ -362,6 +424,11 @@ public class Session {
             }
             dx = dx + 1
         }
+
+        let fin = ByteSink(capacity: 8)
+        fin.writeVarInt(sent)
+        this.conn.writePacket(ID_PLAY_CHUNK_BATCH_FINISHED, fin)
+
         log("[${this.peer}] 已发送 ${sent} 个区块（中心 ${cx},${cz}）")
     }
 
@@ -391,6 +458,190 @@ public class Session {
         s.writeLong(packPosition(0, this.world.groundY + 1, 0))
         s.writeFloat(this.yaw)
         this.conn.writePacket(ID_PLAY_SPAWN_POSITION, s)
+    }
+
+    /**
+     * 挖掘 / 取消 / 丢弃 / 换手，都从 block_dig 进来，靠 status 区分。
+     *
+     * 三件事必须做全：
+     *   1. 每个 dig 包都回 ack（带客户端给的 sequence），否则客户端一直等确认，
+     *      方块看起来挖掉了，但那只是本地预演，服务端从没承认过。
+     *   2. 真挖掉了要发 block_change，让客户端把这一格改成空气。
+     *   3. 世界里的方块要改掉，区块重发时才不会复原。
+     *
+     * status 取值：0 开始挖、1 取消、2 挖完、3 丢弃整堆、4 丢弃一个、5 吃完、6 换手。
+     * 创造模式没有挖掘进度，客户端直接发 0，所以那种模式下 0 就是「挖掉了」。
+     */
+    private func handleDig(p: PacketIn): Unit {
+        let cur = p.cursor()
+        let status = cur.readVarInt()
+        let packed = cur.readLong()
+        let face = cur.readByte()
+        let seq = cur.readVarInt()
+        let _ = face
+
+        let ackBody = ByteSink(capacity: 8)
+        ackBody.writeVarInt(seq)
+        this.conn.writePacket(ID_PLAY_ACK_DIGGING, ackBody)
+
+        let x = unpackPosX(packed)
+        let y = unpackPosY(packed)
+        let z = unpackPosZ(packed)
+        let instant = this.cfg.gamemode == 1
+        if (status != 2 && !(status == 0 && instant)) {
+            return
+        }
+
+        let old = this.world.setBlock(x, y, z, AIR)
+        let b = ByteSink(capacity: 16)
+        b.writeLong(packPosition(x, y, z))
+        b.writeVarInt(AIR)
+        this.conn.writePacket(ID_PLAY_BLOCK_CHANGE, b)
+        if (old != AIR) {
+            log("[${this.peer}] 挖掉 (${x},${y},${z}) 方块 ${old}")
+            this.dropBlock(x, y, z, old)
+        }
+    }
+
+    /**
+     * 把挖掉的方块变成地上的物品实体。
+     *
+     * 三步缺一不可：spawn_entity 生成实体、entity_metadata 说明它是什么物品、
+     * 玩家靠近时 collect + entity_destroy 收走。
+     * 只发 spawn_entity 不说明物品，客户端会画一个空手？不会，它直接不显示。
+     *
+     * 物品那一项的编码是「下标 8、类型 7（Slot）、数量、物品 id、两个组件计数」，
+     * 取自一次真实 Paper 掉落抓包，见 docs/06-掉落与背包.md。
+     */
+    private func dropBlock(x: Int64, y: Int64, z: Int64, blockState: Int64): Unit {
+        let itemId = dropItemFor(blockState)
+        if (itemId == 0) {
+            return
+        }
+        this.itemSeq = this.itemSeq + 1
+        let eid = 100000 + this.itemSeq
+        let fx = Float64(x) + 0.5
+        let fy = Float64(y) + 0.25
+        let fz = Float64(z) + 0.5
+
+        let s = ByteSink(capacity: 64)
+        s.writeVarInt(eid)
+        s.writeRaw(offlineUuid("item:${eid}"))
+        s.writeVarInt(ENTITY_TYPE_ITEM)
+        s.writeDouble(fx)
+        s.writeDouble(fy)
+        s.writeDouble(fz)
+        s.writeByte(0u8)      // pitch
+        s.writeByte(0u8)      // yaw
+        s.writeByte(0u8)      // head yaw
+        s.writeVarInt(0)      // data
+        s.writeUShort(0)      // 速度 x
+        s.writeUShort(0)      // 速度 y
+        s.writeUShort(0)      // 速度 z
+        this.conn.writePacket(ID_PLAY_SPAWN_ENTITY, s)
+
+        let m = ByteSink(capacity: 16)
+        m.writeVarInt(eid)
+        m.writeByte(UInt8(ITEM_METADATA_INDEX))
+        m.writeVarInt(METADATA_TYPE_SLOT)
+        m.writeVarInt(1)          // 数量
+        m.writeVarInt(itemId)
+        m.writeVarInt(0)          // 增加的组件数
+        m.writeVarInt(0)          // 移除的组件数
+        m.writeByte(0xFFu8)       // 条目结束
+        this.conn.writePacket(ID_PLAY_ENTITY_METADATA, m)
+
+        let aged = ArrayList<Drop>()
+        for (d in this.drops) {
+            aged.add(d)
+        }
+        aged.add(Drop(eid, fx, fy, fz, itemId, 1, this.elapsedMs()))
+        this.drops = aged.toArray()
+    }
+
+    /**
+     * 背包初始化。
+     *
+     * 玩家背包这个容器有 46 格：0 合成结果、1..4 合成格、5..8 盔甲、
+     * 9..35 主背包、36..44 快捷栏、45 副手。先整份发一遍，客户端才知道
+     * 自己的 state id 是几；之后单格更新才不会被当成过期消息丢掉。
+     */
+    private func sendInventory(): Unit {
+        let s = ByteSink(capacity: 64)
+        s.writeByte(0u8)              // windowId 0 = 玩家背包
+        s.writeVarInt(this.containerState)
+        s.writeVarInt(46)             // 槽数量
+        var i = 0
+        while (i < 46) {
+            s.writeVarInt(0)          // 空槽：数量 0 就够，后面不用再写
+            i = i + 1
+        }
+        s.writeVarInt(0)              // 光标上的物品
+        this.conn.writePacket(ID_PLAY_WINDOW_ITEMS, s)
+    }
+
+    /** 背包第 i 格（0..8 快捷栏）在协议里的槽号。 */
+    private func menuSlot(i: Int64): Int64 {
+        if (i < 9) {
+            return 36 + i
+        }
+        return i
+    }
+
+    /**
+     * 捡东西。
+     *
+     * 客户端不会自己捡：物品是服务端持有的实体，靠近判定也在服务端。
+     * 这里每收到一个客户端包就跑一次，够用了——真客户端每 tick 都会发包。
+     */
+    private func pickupItems(): Unit {
+        if (this.drops.size == 0) {
+            return
+        }
+        let now = this.elapsedMs()
+        let keep = ArrayList<Drop>()
+        for (d in this.drops) {
+            let dx = d.x - this.posX
+            let dy = d.y - (this.posY + 0.5)
+            let dz = d.z - this.posZ
+            let near = dx * dx + dy * dy + dz * dz < 4.0
+            if (!near || now - d.spawnedAt < 300) {
+                keep.add(d)
+                continue
+            }
+            let c = ByteSink(capacity: 16)
+            c.writeVarInt(d.eid)
+            c.writeVarInt(this.entityId)
+            c.writeVarInt(d.count)
+            this.conn.writePacket(ID_PLAY_COLLECT, c)
+
+            let de = ByteSink(capacity: 8)
+            de.writeVarInt(1)
+            de.writeVarInt(d.eid)
+            this.conn.writePacket(ID_PLAY_ENTITY_DESTROY, de)
+
+            var slot: Int64 = -1
+            for (i in 0..36) {
+                if (this.inv[i] == 0) {
+                    slot = i
+                    break
+                }
+            }
+            if (slot >= 0) {
+                this.inv[slot] = d.itemId
+                let ss = ByteSink(capacity: 32)
+                ss.writeByte(0u8)
+                ss.writeVarInt(this.containerState)
+                ss.writeUShort(this.menuSlot(slot))
+                ss.writeVarInt(d.count)
+                ss.writeVarInt(d.itemId)
+                ss.writeVarInt(0)
+                ss.writeVarInt(0)
+                this.conn.writePacket(ID_PLAY_SET_SLOT, ss)
+            }
+            log("[${this.peer}] 捡起物品 ${d.itemId}，放进第 ${slot} 格")
+        }
+        this.drops = keep.toArray()
     }
 
     private func sendKeepAlive(): Unit {
@@ -457,6 +708,8 @@ public class Session {
                 let cur = p.cursor()
                 let locale = cur.readString()
                 let _ = locale
+            } else if (p.id == ID_PLAY_BLOCK_DIG) {
+                this.handleDig(p)
             } else {
                 // 未知包一律忽略：M2 只要求「站得住、能走动」
             }
@@ -464,6 +717,7 @@ public class Session {
             if (now - this.lastKeepAliveAt > 5000) {
                 this.sendKeepAlive()
             }
+            this.pickupItems()
         }
     }
 }

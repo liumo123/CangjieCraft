@@ -78,4 +78,5 @@ echo "  区块容器差分: python tests/run_chunk_check.py"
 echo "  登录链路:     python tests/run_login_check.py"
 echo "  摘要/UUID:    python tests/run_md5_check.py"
 echo "  真实服务端:   python tests/run_paper_live.py"
-echo "  自建服务端:   python tests/run_server_check.py"
+echo "  自建服务端:   python tests/run_server_check.py
+  挖方块掉落:   python tests/run_dig_check.py"
