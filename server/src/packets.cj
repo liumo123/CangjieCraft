@@ -133,8 +133,7 @@ public func packPosition(x: Int64, y: Int64, z: Int64): Int64 {
     return ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)
 }
 
-/** 从 Packed Position 里取回坐标。右移是符号位的算术移位，所以要先对齐再右移。 */
-public func unpackPosX(packed: Int64): Int64 {
+/** 从 Packed Position 里取回坐标。右移是符号位的算术移位，所以要先对齐再右移。 */public func unpackPosX(packed: Int64): Int64 {
     return packed >> 38
 }
 
@@ -144,4 +143,22 @@ public func unpackPosZ(packed: Int64): Int64 {
 
 public func unpackPosY(packed: Int64): Int64 {
     return (packed << 52) >> 52
+}
+
+/**
+ * 速度的编码：spawn_entity 里三个速度字段是 i16，单位是 1/8000 方块每 tick。
+ *
+ * 直接写 i16 的浮点值会溢出成一团噪声——比如 6.0 会被当成 6 而不是 48000，
+ * 丢出去的东西就只是原地掉一下。所以必须乘 8000 再夹到 i16 范围内，
+ * 负数按补码低 16 位塞进 writeUShort。
+ */
+public func velocityShort(v: Float64): Int64 {
+    var scaled = v * 8000.0
+    if (scaled > 32767.0) {
+        scaled = 32767.0
+    }
+    if (scaled < -32768.0) {
+        scaled = -32768.0
+    }
+    return Int64(scaled) & 0xFFFF
 }

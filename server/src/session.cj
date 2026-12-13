@@ -3,6 +3,7 @@ package server
 import std.net.*
 import std.time.*
 import std.collection.*
+import std.math.*
 import mcproto.*
 
 /*
@@ -92,6 +93,14 @@ public class Session {
     var invCount: Array<Int64>
     /** 快捷栏选中的格子（0..8）。放方块放的就是这一格里的东西。 */
     var heldSlot: Int64
+    /** 上一次位置包里的 y，用来算这一 tick 掉了多少。 */
+    var lastY: Float64
+    /** 这一轮落地之前累计掉了多少格。落地才结算，起跳会清零。 */
+    var fallDistance: Float64
+    /** 客户端报的「我踩在地上」。摔落伤害只能靠它判断什么时候落地。 */
+    var onGround: Bool
+    /** 血量。原版上限 20（10 颗心），摔一次掉的是整数点。 */
+    var health: Float32
     /** 背包容器的 state id，客户端用它判断同步是否过期。 */
     var containerState: Int64
 
@@ -120,6 +129,10 @@ public class Session {
         this.inv = Array<Int64>(36, repeat: 0)
         this.invCount = Array<Int64>(36, repeat: 0)
         this.heldSlot = 0
+        this.lastY = Float64(world.standY)
+        this.fallDistance = 0.0
+        this.onGround = false
+        this.health = 20.0
         this.containerState = 1
     }
 
@@ -493,6 +506,18 @@ public class Session {
         let x = unpackPosX(packed)
         let y = unpackPosY(packed)
         let z = unpackPosZ(packed)
+
+        // status 3/4 是「丢东西」，和挖掘共用一个包，但位置字段没有意义。
+        // 不在这里分出来，物品就会被当成一次挖掘处理：既没生成实体，也没扣背包。
+        if (status == 3) {
+            this.dropHeldItem(true)
+            return
+        }
+        if (status == 4) {
+            this.dropHeldItem(false)
+            return
+        }
+
         let instant = this.cfg.gamemode == 1
         if (status != 2 && !(status == 0 && instant)) {
             return
@@ -507,6 +532,32 @@ public class Session {
             log("[${this.peer}] 挖掉 (${x},${y},${z}) 方块 ${old}")
             this.dropBlock(x, y, z, old)
         }
+    }
+
+    /**
+     * 这一格方块会不会和玩家的碰撞箱重叠。
+     *
+     * 玩家宽 0.6、高 1.8、脚底在 posY（Send Player Position 报的就是脚底）。
+     * 方块占 [x, x+1]×[y, y+1]×[z, z+1]，两个盒子有交集就算重叠。
+     * 严格来说原版还要看方块形状（台阶只占下半格），我们只有整方块，按整格算就对了。
+     */
+    private func intersectsPlayer(x: Int64, y: Int64, z: Int64): Bool {
+        let minX = this.posX - 0.3
+        let maxX = this.posX + 0.3
+        let minZ = this.posZ - 0.3
+        let maxZ = this.posZ + 0.3
+        let minY = this.posY
+        let maxY = this.posY + 1.8
+        if (Float64(x + 1) <= minX || Float64(x) >= maxX) {
+            return false
+        }
+        if (Float64(z + 1) <= minZ || Float64(z) >= maxZ) {
+            return false
+        }
+        if (Float64(y + 1) <= minY || Float64(y) >= maxY) {
+            return false
+        }
+        return true
     }
 
     /**
@@ -576,6 +627,14 @@ public class Session {
         if (this.world.blockAt(x, y, z) != AIR) {
             return
         }
+        // 不能把方块放进自己身体里。
+        // 玩家碰撞箱是按脚底算的 0.6×1.8×0.6，方块是 1×1×1，
+        // 两者有交集就拒绝——原版贴墙放、往脚下放都要靠这个判定挡住，
+        // 否则玩家能把自己封进方块里，然后卡住。
+        if (this.intersectsPlayer(x, y, z)) {
+            log("[${this.peer}] 拒绝放置 (${x},${y},${z})：会和玩家碰撞箱重叠")
+            return
+        }
 
         this.world.setBlock(x, y, z, state)
         let b = ByteSink(capacity: 16)
@@ -593,59 +652,161 @@ public class Session {
 
 
     /**
-     * 把挖掉的方块变成地上的物品实体。
+     * 挖掉方块之后掉东西。
      *
-     * 三步缺一不可：spawn_entity 生成实体、entity_metadata 说明它是什么物品、
-     * 玩家靠近时 collect + entity_destroy 收走。
-     * 只发 spawn_entity 不说明物品，客户端会画一个空手？不会，它直接不显示。
-     *
-     * 物品那一项的编码是「下标 8、类型 7（Slot）、数量、物品 id、两个组件计数」，
-     * 取自一次真实 Paper 掉落抓包，见 docs/06-掉落与背包.md。
+     * 「掉什么」和「能不能挖到」是两条规则，这里都要走一遍：
+     *   1. 方块状态 → 物品 id（dropItemFor，两套编号不同源）
+     *   2. 这格方块需不需要镐，手里拿的是不是镐（needsPickaxe / isPickaxe）
+     * 第二条不做，表现是徒手挖石头得圆石——能玩，但和原版不一致。
      */
     private func dropBlock(x: Int64, y: Int64, z: Int64, blockState: Int64): Unit {
         let itemId = dropItemFor(blockState)
         if (itemId == 0) {
             return
         }
+        if (needsPickaxe(blockState) && !isPickaxe(this.heldItem())) {
+            log("[${this.peer}] (${x},${y},${z}) 需要镐，手里没有，什么都不掉")
+            return
+        }
+        this.spawnItem(Float64(x) + 0.5, Float64(y) + 0.25, Float64(z) + 0.5,
+                       itemId, 1, 0.0, 0.0, 0.0)
+    }
+
+    /** 手里（快捷栏选中那一格）的物品 id，空手是 0。 */
+    private func heldItem(): Int64 {        if (this.invCount[this.heldSlot] <= 0) {
+            return 0
+        }
+        return this.inv[this.heldSlot]
+    }
+
+    /**
+     * 生成一个掉落物实体，能并进地上的同类堆就并。
+     *
+     * 合堆这一步是可选的，但少了它，挖一片草就会看到地上躺着一格一格的泥土，
+     * 捡起来虽然会堆到 64，看上去仍然像「原版坏了」。合并时不用重新 spawn，
+     * 只要把同一个实体 id 的物品数量改成新值——客户端收到 entity_metadata 就会更新那一格。
+     *
+     * 速度单位是 1/8000 方块每 tick，直接写浮点数不行（那是 i32 的定点数思路）。
+     */
+    private func spawnItem(x: Float64, y: Float64, z: Float64,
+                           itemId: Int64, count: Int64,
+                           vx: Float64, vy: Float64, vz: Float64): Unit {
+        for (d in this.drops) {
+            if (d.itemId != itemId || d.count + count > 64) {
+                continue
+            }
+            let dx = d.x - x
+            let dy = d.y - y
+            let dz = d.z - z
+            if (dx * dx + dy * dy + dz * dz > 4.0) {
+                continue
+            }
+            this.mergeDrop(d, count)
+            return
+        }
+
         this.itemSeq = this.itemSeq + 1
         let eid = 100000 + this.itemSeq
-        let fx = Float64(x) + 0.5
-        let fy = Float64(y) + 0.25
-        let fz = Float64(z) + 0.5
 
         let s = ByteSink(capacity: 64)
         s.writeVarInt(eid)
         s.writeRaw(offlineUuid("item:${eid}"))
         s.writeVarInt(ENTITY_TYPE_ITEM)
-        s.writeDouble(fx)
-        s.writeDouble(fy)
-        s.writeDouble(fz)
+        s.writeDouble(x)
+        s.writeDouble(y)
+        s.writeDouble(z)
         s.writeByte(0u8)      // pitch
         s.writeByte(0u8)      // yaw
         s.writeByte(0u8)      // head yaw
         s.writeVarInt(0)      // data
-        s.writeUShort(0)      // 速度 x
-        s.writeUShort(0)      // 速度 y
-        s.writeUShort(0)      // 速度 z
+        s.writeUShort(velocityShort(vx))  // 速度 x
+        s.writeUShort(velocityShort(vy))  // 速度 y
+        s.writeUShort(velocityShort(vz))  // 速度 z
         this.conn.writePacket(ID_PLAY_SPAWN_ENTITY, s)
 
-        let m = ByteSink(capacity: 16)
-        m.writeVarInt(eid)
-        m.writeByte(UInt8(ITEM_METADATA_INDEX))
-        m.writeVarInt(METADATA_TYPE_SLOT)
-        m.writeVarInt(1)          // 数量
-        m.writeVarInt(itemId)
-        m.writeVarInt(0)          // 增加的组件数
-        m.writeVarInt(0)          // 移除的组件数
-        m.writeByte(0xFFu8)       // 条目结束
-        this.conn.writePacket(ID_PLAY_ENTITY_METADATA, m)
+        this.sendItemMetadata(eid, itemId, count)
 
         let aged = ArrayList<Drop>()
         for (d in this.drops) {
             aged.add(d)
         }
-        aged.add(Drop(eid, fx, fy, fz, itemId, 1, this.elapsedMs()))
+        aged.add(Drop(eid, x, y, z, itemId, count, this.elapsedMs()))
         this.drops = aged.toArray()
+    }
+
+    /** 把一个已经在的掉落物加数量，并通知客户端。 */
+    private func mergeDrop(target: Drop, add: Int64): Unit {
+        let grown = Drop(target.eid, target.x, target.y, target.z, target.itemId,
+                         target.count + add, target.spawnedAt)
+        let next = ArrayList<Drop>()
+        for (d in this.drops) {
+            if (d.eid == target.eid) {
+                next.add(grown)
+            } else {
+                next.add(d)
+            }
+        }
+        this.drops = next.toArray()
+        this.sendItemMetadata(target.eid, target.itemId, grown.count)
+    }
+
+    /**
+     * 说明某个实体「是一堆什么物品」。
+     *
+     * 物品那一项的编码是「下标 8、类型 7（Slot）、数量、物品 id、两个组件计数」，
+     * 取自一次真实 Paper 掉落抓包，见 docs/06-掉落与背包.md。
+     * 只发 spawn_entity 不说明物品，客户端直接不显示这个实体。
+     */
+    private func sendItemMetadata(eid: Int64, itemId: Int64, count: Int64): Unit {
+        let m = ByteSink(capacity: 16)
+        m.writeVarInt(eid)
+        m.writeByte(UInt8(ITEM_METADATA_INDEX))
+        m.writeVarInt(METADATA_TYPE_SLOT)
+        m.writeVarInt(count)
+        m.writeVarInt(itemId)
+        m.writeVarInt(0)          // 增加的组件数
+        m.writeVarInt(0)          // 移除的组件数
+        m.writeByte(0xFFu8)       // 条目结束
+        this.conn.writePacket(ID_PLAY_ENTITY_METADATA, m)
+    }
+
+    /**
+     * 按 Q 丢东西。
+     *
+     * 走的是 block_dig：status 3 丢整堆、4 丢一个。位置字段是随便填的（客户端填 0），
+     * 真正要读的是 status——之前这段只在 status 0/2 时做事，3/4 直接 return，
+     * 于是丢出去的物品既没生成实体、也没从背包里扣，客户端那边就看到「东西没了」。
+     *
+     * 方向按视角算：yaw 0 朝 +z（南），pitch 负数是抬头。丢出的初速度比走路快一点，
+     * 让它落在身前一两格，不然后续拾取判定都够不着。
+     */
+    private func dropHeldItem(wholeStack: Bool): Unit {
+        let slot = this.heldSlot
+        if (this.invCount[slot] <= 0) {
+            return
+        }
+        let itemId = this.inv[slot]
+        var n = 1
+        if (wholeStack) {
+            n = this.invCount[slot]
+        }
+
+        let yawRad = Float64(this.yaw) * 3.14159265358979323846 / 180.0
+        let pitchRad = Float64(this.pitch) * 3.14159265358979323846 / 180.0
+        let cp = cos(pitchRad)
+        let vx = -sin(yawRad) * cp * 6.0
+        let vz = cos(yawRad) * cp * 6.0
+        let vy = -sin(pitchRad) * 6.0 + 1.0
+
+        this.spawnItem(this.posX + vx * 0.05, this.posY + 1.3, this.posZ + vz * 0.05,
+                       itemId, n, vx, vy, vz)
+
+        this.invCount[slot] = this.invCount[slot] - n
+        if (this.invCount[slot] <= 0) {
+            this.inv[slot] = 0
+        }
+        this.sendSlot(slot)
+        log("[${this.peer}] 丢出 ${n} 个物品 ${itemId}，第 ${slot} 格还剩 ${this.invCount[slot]} 个")
     }
 
     /**
@@ -767,8 +928,66 @@ public class Session {
         this.drops = keep.toArray()
     }
 
-    private func sendKeepAlive(): Unit {
-        this.keepAliveId = this.keepAliveId + 1
+    /**
+     * 摔落伤害。
+     *
+     * 判定靠客户端每 tick 报的坐标和落地标记：
+     *   - 在空中且这一 tick 往下掉了：把落差累加
+     *   - 报落地：落差超过 3 格才扣血，扣 ceil(落差-3)，然后把落差清零
+     *
+     * 3 格阈值和「扣几点」都照原版：跳下来不疼，四格掉 1 点。
+     * 阈值用严格大于，是因为客户端站在台阶边缘时坐标会有零点几的抖动，
+     * 否则平地走两步就开始掉血。
+     */
+    private func updateFallDamage(): Unit {
+        if (!this.onGround) {
+            if (this.posY < this.lastY) {
+                this.fallDistance = this.fallDistance + (this.lastY - this.posY)
+            }
+        } else {
+            if (this.fallDistance > 3.0) {
+                let dmg = Float32(ceil(this.fallDistance - 3.0))
+                this.damage(dmg, "摔落 ${this.fallDistance}")
+            }
+            this.fallDistance = 0.0
+        }
+        this.lastY = this.posY
+    }
+
+    /**
+     * 扣血。
+     *
+     * 两个包都要发：update_health 让血条变短，entity_event(status=2) 让客户端播受伤音效
+     * 和红色抖动。只发前者会变成「血掉了但一点动静都没有」，看着像漏了东西。
+     *
+     * 食物和饱和度写死满值——没有饥饿系统，写 0 客户端会立刻开始饿到掉血，
+     * 那是另一个坑。
+     */
+    private func damage(amount: Float32, reason: String): Unit {
+        if (this.health <= 0.0) {
+            return
+        }
+        this.health = this.health - amount
+        if (this.health < 0.0) {
+            this.health = 0.0
+        }
+        let h = ByteSink(capacity: 16)
+        h.writeFloat(this.health)
+        h.writeVarInt(20)     // 食物
+        h.writeFloat(5.0)     // 饱和度
+        this.conn.writePacket(ID_PLAY_UPDATE_HEALTH, h)
+
+        let e = ByteSink(capacity: 8)
+        e.writeInt(this.entityId)
+        e.writeByte(2u8)      // 2 = 受伤
+        this.conn.writePacket(ID_PLAY_ENTITY_STATUS, e)
+        log("[${this.peer}] ${reason}，受伤 ${amount}，剩 ${this.health}")
+        if (this.health <= 0.0) {
+            log("[${this.peer}] 血量归零（死亡界面与重生还没接）")
+        }
+    }
+
+    private func sendKeepAlive(): Unit {        this.keepAliveId = this.keepAliveId + 1
         let s = ByteSink(capacity: 8)
         s.writeLong(this.keepAliveId)
         this.conn.writePacket(ID_PLAY_KEEP_ALIVE, s)
@@ -806,7 +1025,10 @@ public class Session {
                 this.posX = cur.readDouble()
                 this.posY = cur.readDouble()
                 this.posZ = cur.readDouble()
-                cur.readByte()
+                // flags 的最低位才是「踩在地上」，其余几位是撞墙/潜行之类的提示，
+                // 整个字节当布尔用会在贴墙时误判成落地。
+                this.onGround = (cur.readByte() & 1u8) != 0u8
+                this.updateFallDamage()
             } else if (p.id == ID_PLAY_SET_POSITION_LOOK) {
                 let cur = p.cursor()
                 this.posX = cur.readDouble()
@@ -814,11 +1036,16 @@ public class Session {
                 this.posZ = cur.readDouble()
                 this.yaw = cur.readFloat()
                 this.pitch = cur.readFloat()
-                cur.readByte()
+                this.onGround = (cur.readByte() & 1u8) != 0u8
+                this.updateFallDamage()
             } else if (p.id == ID_PLAY_SET_LOOK) {
                 let cur = p.cursor()
                 this.yaw = cur.readFloat()
                 this.pitch = cur.readFloat()
+                // 这个包里也有落地标记，但坐标没变，落差不用重算
+                if (cur.remaining() > 0) {
+                    this.onGround = (cur.readByte() & 1u8) != 0u8
+                }
             } else if (p.id == ID_PLAY_SET_FLYING) {
                 // 客户端报告自己在飞/不飞，M2 不处理，但必须消费掉
             } else if (p.id == ID_PLAY_CLIENT_COMMAND) {

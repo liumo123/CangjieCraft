@@ -82,10 +82,46 @@ public func dropItemFor(blockState: Int64): Int64 {
     if (blockState == STONE) {
         return 35   // cobblestone
     }
+    if (blockState == COBBLESTONE) {
+        return 35   // 圆石放下去再挖回来，还是圆石
+    }
     if (blockState == GRASS_BLOCK) {
         return 28   // dirt
     }
+    if (blockState == DIRT) {
+        return 28
+    }
     return 0
+}
+
+/**
+ * 这一格方块是不是「必须用镐才掉东西」。
+ *
+ * 原版规则里石头和它的变体属于这一类：徒手能把方块敲碎，但什么都不掉。
+ * 之前四种方块全都照掉不误，表现是「徒手挖石头得圆石」，看着能玩，
+ * 但把 M2 的「方块交互和原版一致」这条打穿了。
+ *
+ * 草方块和泥土不在此列——用手挖泥土本来就该掉泥土。
+ */
+public func needsPickaxe(blockState: Int64): Bool {
+    return blockState == STONE || blockState == COBBLESTONE
+}
+
+/**
+ * 手里这件东西算不算镐。
+ *
+ * 六种镐在物品注册表里是连号：木 820、石 825、金 830、铁 835、钻石 840、下界合金 845。
+ * 连号不是巧合，是按材质顺序注册的，但依赖连号仍然不稳——所以这里逐个列出来，
+ * 以后加新镐忘了改这里，表现是「新镐挖石头不掉东西」，一眼能看出来。
+ */
+public func isPickaxe(itemId: Int64): Bool {
+    if (itemId == 820) { return true }   // wooden_pickaxe
+    if (itemId == 825) { return true }   // stone_pickaxe
+    if (itemId == 830) { return true }   // golden_pickaxe
+    if (itemId == 835) { return true }   // iron_pickaxe
+    if (itemId == 840) { return true }   // diamond_pickaxe
+    if (itemId == 845) { return true }   // netherite_pickaxe
+    return false
 }
 
 public class FlatWorld {

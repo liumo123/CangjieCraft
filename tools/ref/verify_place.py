@@ -192,7 +192,6 @@ def main():
     s2 = socket.create_connection((host, port), timeout=15)
     r2 = login(s2, host, port, "PlaceTest2")
     chunk00b, _ = drain_until_batch_end(r2)
-    s2.close()
     if chunk00b is None:
         print("FAIL 重登后没收到区块 (0,0)")
         return 1
@@ -200,6 +199,45 @@ def main():
     print(f"重登后：{place_at} 状态 {state}（10 是泥土），这段 {bits} bit，非空气 {non_air} 格")
     if state != STATE_DIRT:
         print("FAIL 重登后那一格不是泥土，放置没落盘")
+        ok = False
+
+    # —— 把刚放的这一格再挖掉，确认「自己放的方块也会掉东西」 ——
+    # 这条单独立项是因为它踩的是另一张表：dropItemFor 以前只认石头和草方块，
+    # 放置出来的泥土（10）和圆石（14）落在表外，挖了就什么都不掉。
+    # 直接复用上面这条重登的连接，不必再开一条。
+    s2.settimeout(15)
+    body = (write_varint(0) + struct.pack(">q", pack_position(*place_at))
+            + bytes([1]) + write_varint(21))
+    s2.sendall(frame(0x24, body, r2.threshold))
+    body = (write_varint(2) + struct.pack(">q", pack_position(*place_at))
+            + bytes([1]) + write_varint(22))
+    s2.sendall(frame(0x24, body, r2.threshold))
+
+    dropped_item = None
+    s2.settimeout(4)
+    for _ in range(60):
+        pid, b, _, _ = r2.packet()
+        if pid == 0x01:                      # spawn_entity
+            _, i = read_varint(b, 0)
+            etype, _ = read_varint(b, i + 16)
+            if etype == 58:
+                dropped_item = -1
+        elif pid == 0x58 and dropped_item == -1:   # entity_metadata
+            c = Cur(b)
+            c.varint()
+            rest = c.rest()
+            if rest[0] == 8 and rest[1] == 7:
+                cnt, i = read_varint(rest, 2)
+                item, _ = read_varint(rest, i)
+                dropped_item = (cnt, item)
+                break
+    s2.close()
+    print(f"把放下的那格再挖掉，掉出：{dropped_item}")
+    if dropped_item in (None, -1):
+        print("FAIL 自己放下的方块挖掉后什么都没掉")
+        ok = False
+    elif dropped_item[1] != ITEM_DIRT:
+        print(f"FAIL 掉的是 {dropped_item[1]}，期望泥土 {ITEM_DIRT}")
         ok = False
 
     print("RESULT ok" if ok else "RESULT fail")
