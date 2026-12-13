@@ -953,6 +953,15 @@ public class Session {
      * 否则平地走两步就开始掉血。
      */
     private func updateFallDamage(): Unit {
+        // 虚空：世界底下没有方块，落地标记永远是 false，
+        // 靠「落地才结算」的模型会让人一直往下掉，掉到客户端都算不出坐标。
+        // 原版是每 10 tick 扣 4 点，这里每个位置包扣 4 点——单人服死得快一点无所谓，
+        // 但绝不能不死。
+        if (this.posY < Float64(this.world.minY)) {
+            this.lastY = this.posY
+            this.damage(4.0, "掉进虚空")
+            return
+        }
         if (!this.onGround) {
             if (this.posY < this.lastY) {
                 this.fallDistance = this.fallDistance + (this.lastY - this.posY)

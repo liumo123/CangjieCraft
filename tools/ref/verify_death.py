@@ -301,6 +301,27 @@ def main():
         print("FAIL 重生后挖不动方块，dead 标记没清掉")
         ok = False
 
+    # —— 用例 5：掉进虚空要死。世界底部没有方块，落地标记永远是 false，
+    # 只靠「落地结算」的模型会让人永远下坠。 ——
+    c.move(0.5, -70.0, 0.5, False)
+    packets = c.pump(1.5, on_ground=False)
+    void_die = [b for pid, b in packets if pid == ID_PLAY_COMBAT_DIE]
+    void_text = death_text(void_die[0]) if void_die else None
+    print(f"掉进虚空：收到死亡包 {len(void_die)} 个，死因={void_text!r}")
+    if not void_die:
+        print("FAIL 掉进虚空不会死，会永远下坠")
+        ok = False
+    elif void_text is None or "虚空" not in void_text:
+        print("FAIL 虚空死亡有包但死因文本不对")
+        ok = False
+
+    # 重生一次，确认 dead 标记可以反复循环（第二次也要能回 respawn）
+    c.respawn()
+    second = c.collect(lambda seen: seen[-1][0] == ID_PLAY_RESPAWN, idle=1.5, total=6.0)
+    if not any(pid == ID_PLAY_RESPAWN for pid, _ in second):
+        print("FAIL 第二次重生没有回 respawn 包")
+        ok = False
+
     c.sock.close()
     print("RESULT ok" if ok else "RESULT fail")
     return 0 if ok else 1
