@@ -25,6 +25,7 @@ ID_PLAY_BLOCK_CHANGE = 0x09
 ID_PLAY_CHUNK_BATCH_FINISHED = 0x0C
 ID_PLAY_WINDOW_ITEMS = 0x13
 ID_PLAY_SET_SLOT = 0x15
+ID_PLAY_GAME_EVENT = 0x22
 ID_PLAY_COMBAT_DIE = 0x3C
 ID_PLAY_POSITION = 0x40
 ID_PLAY_RESPAWN = 0x47
@@ -165,6 +166,20 @@ def main():
     drain_until_batch_end(c.r)
     print("进入 Play")
 
+    # —— 用例 0：进服那一下「传送」不能被当成坠落 ——
+    # 真实客户端在收到我们的位置包之前会先按自己的默认高度报一次（y≈65），
+    # 然后再报我们给的 -59。差值 124 格，当成坠落就是一进服直接摔死。
+    c.move(0.5, 65.0, 0.5, False)
+    c.pump(0.3, on_ground=False)
+    c.move(0.5, -59.0, 0.5, True)
+    early = c.pump(1.2)
+    join_died = any(pid == ID_PLAY_COMBAT_DIE for pid, _ in early)
+    join_hurt = any(pid == ID_PLAY_UPDATE_HEALTH for pid, _ in early)
+    print(f"进服传送：摔死={join_died}，掉血={join_hurt}")
+    if join_died or join_hurt:
+        print("FAIL 进服时的传送被算成了坠落，一进服就摔死")
+        ok = False
+
     # —— 准备：挖两格草，凑一点东西在背包里，死亡后要全部倒出来 ——
     c.move(0.5, -60.0, 0.5, True)
     c.dig(0, -60, 0, status=0, seq=1)
@@ -233,9 +248,15 @@ def main():
     pos = None
     health = None
 
+    got_respawn_screen = False
+
     def enough(seen):
-        """只看刚收到的那一个包：用整个列表重算会把区块数重复累加。"""
-        nonlocal batch_done, chunk_count, pos
+        """只看刚收到的那一个包：用整个列表重算会把区块数重复累加。
+
+        收完位置包还不能停：Paper 的 game_event(11)（重新允许死亡画面）
+        是在位置包之后才发的，停早了就看不到它。
+        """
+        nonlocal batch_done, chunk_count, pos, got_respawn_screen
         pid, body = seen[-1]
         if pid == ID_PLAY_CHUNK_BATCH_FINISHED:
             batch_done = True
@@ -245,13 +266,18 @@ def main():
             pos = (struct.unpack(">d", body[0:8])[0],
                    struct.unpack(">d", body[8:16])[0],
                    struct.unpack(">d", body[16:24])[0])
-        return batch_done and pos is not None
+        elif pid == ID_PLAY_GAME_EVENT and body[0] == 11:
+            got_respawn_screen = True
+        return batch_done and pos is not None and got_respawn_screen
 
+    events = []
     for pid, body in c.collect(enough):
         if pid == ID_PLAY_RESPAWN:
             respawns.append(body)
         elif pid == ID_PLAY_UPDATE_HEALTH:
             health = struct.unpack(">f", body[:4])[0]
+        elif pid == ID_PLAY_GAME_EVENT:
+            events.append(body[0])
 
     world = None
     if respawns:
@@ -282,6 +308,15 @@ def main():
         ok = False
     if pos is None or abs(pos[0] - 0.5) > 0.01 or abs(pos[1] - (-59.0)) > 0.01 or abs(pos[2] - 0.5) > 0.01:
         print(f"FAIL 重生坐标不是出生点 (0.5,-59,0.5)，实际 {pos}")
+        ok = False
+    # game_event 13 = 开始等区块。少它客户端永远停在「加载地形」。
+    # game_event 11 = 重新允许死亡画面，第二次死亡才会弹界面。
+    print(f"重生后的 game_event：{events}")
+    if 13 not in events:
+        print("FAIL 没发 game_event 13，客户端会卡在加载世界")
+        ok = False
+    if 11 not in events:
+        print("FAIL 没发 game_event 11，第二次死亡不会弹界面")
         ok = False
     if health != 20.0:
         print(f"FAIL 重生后血量应该是 20，实际 {health}")

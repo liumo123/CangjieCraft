@@ -105,6 +105,8 @@ public class Session {
     var dead: Bool
     /** 背包容器的 state id，客户端用它判断同步是否过期。 */
     var containerState: Int64
+    /** 进服时解出来的那批回放包，重生时还要按序号挑几条重发，所以留一份。 */
+    var packs: Array<(Int64, Int64, Array<UInt8>)>
 
     public init(sock: TcpSocket, peer: String, world: FlatWorld, cfg: ServerConfig) {
         this.conn = Conn(sock, peer: peer)
@@ -137,6 +139,7 @@ public class Session {
         this.health = 20.0
         this.dead = false
         this.containerState = 1
+        this.packs = Array<(Int64, Int64, Array<UInt8>)>()
     }
 
     public func close(): Unit {
@@ -336,6 +339,7 @@ public class Session {
      */
     private func doPlay(): Unit {
         let packs = playPackets()
+        this.packs = packs
 
         this.sendJoinGame()
         this.replay(packs, 0, 26)   // difficulty / abilities / held item / recipes / entity event
@@ -465,6 +469,10 @@ public class Session {
         s.writeVarInt(this.teleportId)
         this.conn.writePacket(ID_PLAY_POSITION, s)
         this.teleportId = this.teleportId + 1
+        // 传送不是坠落。客户端接下来报的坐标是「传送后」的位置，
+        // 和传送前的 lastY 一比就是一段假的巨大落差，必须在这里清掉。
+        this.fallDistance = 0.0
+        this.lastY = this.posY
     }
 
 
@@ -962,6 +970,15 @@ public class Session {
             this.damage(4.0, "掉进虚空")
             return
         }
+        // 一次报里掉超过 8 格不可能是真的坠落：客户端每 tick 都报坐标，
+        // 自由落体的极限也就 4 格/ticks。这只能是「被服务端传送了」——
+        // 进服时客户端先按自己的默认高度（y=65）报一次，再报我们给的 -59，
+        // 落差 124 格，不挡住就是一进服直接摔死。
+        if (!this.onGround && this.lastY - this.posY > 8.0) {
+            this.fallDistance = 0.0
+            this.lastY = this.posY
+            return
+        }
         if (!this.onGround) {
             if (this.posY < this.lastY) {
                 this.fallDistance = this.fallDistance + (this.lastY - this.posY)
@@ -1069,11 +1086,18 @@ public class Session {
     /**
      * 重生：把玩家送回出生点，并且真的把世界重新铺一遍。
      *
-     * 顺序不能改。客户端收到 respawn 的第一件事是把已加载的区块全丢掉，
-     * 所以后面必须补 view position + 整批区块 + 位置包，否则玩家会重生在一片空气里
-     * 往下掉。这和进服时「区块要在位置包之前」是同一条规矩。
+     * 顺序照 Paper 的实测抓包（`tools/ref/capture_respawn.py`），不是照文档猜的：
      *
-     * 背包也要整份重发：客户端换了一个新的玩家实体，旧的槽位缓存不再作数。
+     *   respawn → 视距 → 模拟视距 → 出生点 → game_event(13) → ticking/step
+     *           → 中心区块 → 背包 → 血量 → 区块批次 → 位置 → game_event(11)
+     *
+     * 最关键的是 `game_event(13)`（开始等区块）：客户端收到 respawn 会建一个
+     * 「正在加载地形」的界面，但它只在这个事件之后才进入「等区块」状态，
+     * 批次结束也才会退出界面。少这一个包，区块发得再全也停在加载界面——
+     * 这就是「重生后卡在加载世界中」的真正原因。
+     *
+     * `game_event(11)`（重新允许死亡画面）放最后：死亡时客户端把这个开关关掉了，
+     * 不打开的话第二次死亡不会弹界面，直接掉进虚空。
      */
     private func respawn(): Unit {
         if (!this.dead) {
@@ -1104,11 +1128,25 @@ public class Session {
         s.writeByte(0u8)                      // 不保留旧实体属性：血量回到默认满值
         this.conn.writePacket(ID_PLAY_RESPAWN, s)
 
+        this.replay(this.packs, 30, 32)       // 视距 / 模拟视距
+        this.sendSpawnPosition()
+        this.replay(this.packs, 36, 37)       // game_event 13：开始等区块
+        this.replay(this.packs, 37, 39)       // ticking state / step tick
+        this.replay(this.packs, 32, 33)       // 中心区块
         this.sendInventory()
         this.sendHealth()
         this.sendChunks()
         this.sendPosition()
+        this.sendGameEvent(11u8)              // 重新允许死亡画面
         log("[${this.peer}] 已重生到 (${this.posX},${this.posY},${this.posZ})，血量 ${this.health}")
+    }
+
+    /** Game Event：reason 用 u8，后面跟一个 float（多数事件用 0）。 */
+    private func sendGameEvent(reason: UInt8): Unit {
+        let s = ByteSink(capacity: 8)
+        s.writeByte(reason)
+        s.writeFloat(0.0)
+        this.conn.writePacket(ID_PLAY_GAME_EVENT, s)
     }
 
     private func sendKeepAlive(): Unit {        this.keepAliveId = this.keepAliveId + 1

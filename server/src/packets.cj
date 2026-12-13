@@ -69,6 +69,13 @@ public let ID_PLAY_ABILITIES: Int64 = 0x38
 public let ID_PLAY_SIMULATION_DISTANCE: Int64 = 0x62
 public let ID_PLAY_SYSTEM_CHAT: Int64 = 0x6c
 /**
+ * Game Event：u8 事件号 + float 参数。
+ *
+ * 两个事件号在这里是硬需求：13 = 开始等区块（重生后不发给，客户端永远停在「加载地形」），
+ * 11 = 重新允许死亡画面（死亡会把它关掉，不打开第二次死亡不弹界面）。
+ */
+public let ID_PLAY_GAME_EVENT: Int64 = 0x22
+/**
  * 死亡画面。
  *
  * Paper 的 packets.json 里叫 minecraft:player_combat_kill，0x3c。
