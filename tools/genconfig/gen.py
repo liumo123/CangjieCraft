@@ -32,8 +32,9 @@ CONFIG_SEQ = [
 ]
 
 # Play 阶段（阶段号 4）回放的包。
-# 跳过 19(login) / 26(position) / 28(system_chat) / 29(player_info) / 48(map_chunk)：
-# 这五个每次都要按玩家自己的坐标、昵称、世界内容重新造。
+# 跳过这几个：19(login) / 26(position) / 28(system_chat) / 29(player_info) /
+# 35(spawn_position) / 48(map_chunk)。它们都跟我们的世界与玩家绑定，回放会串味：
+# spawn_position 里是 Paper 的 (0,67,64)，照抄过去玩家死后重生就落进虚空。
 PLAY_SEQ = [
     (20, 0x0B, "PLAY_DIFFICULTY",     "Set Difficulty"),
     (21, 0x38, "PLAY_ABILITIES",      "Player Abilities"),
@@ -47,7 +48,6 @@ PLAY_SEQ = [
     (32, 0x54, "PLAY_VIEW_POSITION",  "Set Center Chunk"),
     (33, 0x25, "PLAY_WORLD_BORDER",   "Initialize World Border"),
     (34, 0x64, "PLAY_UPDATE_TIME",    "Update Time"),
-    (35, 0x56, "PLAY_SPAWN_POSITION", "Set Default Spawn Position"),
     (36, 0x22, "PLAY_GAME_STATE",     "Game Event"),
     (37, 0x71, "PLAY_TICKING_STATE",  "Set Ticking State"),
     (38, 0x72, "PLAY_STEP_TICK",      "Step Tick"),

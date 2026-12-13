@@ -267,7 +267,9 @@ public class Session {
         this.sendPosition()
         this.replay(packs, 26, 28)  // server data
         this.sendPlayerInfo()
-        this.replay(packs, 29, 48)  // view / time / spawn / game event / 背包 / 命令 / 属性 / 血量
+        this.replay(packs, 29, 35)  // view / sim / center chunk / world border / time
+        this.sendSpawnPosition()
+        this.replay(packs, 36, 48)  // game event / 背包 / 命令 / 属性 / 血量 / 音效
         this.sendChunks()
 
         log("[${this.peer}] 已进入世界，等待客户端走动")
@@ -378,6 +380,18 @@ public class Session {
 
 
 
+    /**
+     * 默认重生点。
+     *
+     * 这个包不能用 Paper 的：那边是 (0,67,64)，我们的地面在 y=-60。
+     * 照抄不会当场出事（它不传送玩家），但玩家死一次就会重生在虚空里。
+     */
+    private func sendSpawnPosition(): Unit {
+        let s = ByteSink(capacity: 16)
+        s.writeLong(packPosition(0, this.world.groundY + 1, 0))
+        s.writeFloat(this.yaw)
+        this.conn.writePacket(ID_PLAY_SPAWN_POSITION, s)
+    }
 
     private func sendKeepAlive(): Unit {
         this.keepAliveId = this.keepAliveId + 1

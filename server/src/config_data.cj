@@ -92,9 +92,6 @@ let PLAY_WORLD_BORDER = "00000000000000000000000000000000418c9c3700000000418c9c3
 /** Update Time（16 字节，包 ID 0x64，来自 4-34-100.bin） */
 let PLAY_UPDATE_TIME = "00000000000049870000000000004987"
 
-/** Set Default Spawn Position（12 字节，包 ID 0x56，来自 4-35-86.bin） */
-let PLAY_SPAWN_POSITION = "000000000004004300000000"
-
 /** Game Event（5 字节，包 ID 0x22，来自 4-36-34.bin） */
 let PLAY_GAME_STATE = "0d00000000"
 
@@ -172,7 +169,6 @@ public func playPackets(): Array<(Int64, Int64, Array<UInt8>)> {
     out.add((32, 0x54, hexBytes(PLAY_VIEW_POSITION)))
     out.add((33, 0x25, hexBytes(PLAY_WORLD_BORDER)))
     out.add((34, 0x64, hexBytes(PLAY_UPDATE_TIME)))
-    out.add((35, 0x56, hexBytes(PLAY_SPAWN_POSITION)))
     out.add((36, 0x22, hexBytes(PLAY_GAME_STATE)))
     out.add((37, 0x71, hexBytes(PLAY_TICKING_STATE)))
     out.add((38, 0x72, hexBytes(PLAY_STEP_TICK)))

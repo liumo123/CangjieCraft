@@ -63,3 +63,8 @@ public let ID_PLAY_SET_LOOK: Int64 = 0x1c
 public let ID_PLAY_SET_FLYING: Int64 = 0x1d
 public let ID_PLAY_CLIENT_COMMAND: Int64 = 0x09
 public let ID_PLAY_SETTINGS: Int64 = 0x0a
+
+/** Packed Position：x 占高 26 位，z 占中间 26 位，y 占低 12 位（有符号）。 */
+public func packPosition(x: Int64, y: Int64, z: Int64): Int64 {
+    return ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)
+}
