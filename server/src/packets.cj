@@ -109,6 +109,13 @@ public let ID_PLAY_ENTITY_METADATA: Int64 = 0x58
 public let ID_PLAY_ENTITY_DESTROY: Int64 = 0x42
 /** 物品被捡起。 */
 public let ID_PLAY_COLLECT: Int64 = 0x6f
+/**
+ * 实体相对移动（位置）。
+ *
+ * 掉落物要「掉下去」就得每 tick 发这个包。位移是 i16 定点数、单位 1/4096 格，
+ * 客户端收到后会自己插值，所以看上去是滑下去的；用 teleport 是瞬移，一格一格地跳。
+ */
+public let ID_PLAY_MOVE_ENTITY_POS: Int64 = 0x2e
 /** 单个背包格更新。 */
 public let ID_PLAY_SET_SLOT: Int64 = 0x15
 /** 整个背包。进服时发一次，把背包的 state id 和服务端对齐。 */
@@ -177,6 +184,24 @@ public func unpackPosY(packed: Int64): Int64 {
  */
 public func velocityShort(v: Float64): Int64 {
     var scaled = v * 8000.0
+    if (scaled > 32767.0) {
+        scaled = 32767.0
+    }
+    if (scaled < -32768.0) {
+        scaled = -32768.0
+    }
+    return Int64(scaled) & 0xFFFF
+}
+
+/**
+ * 相对位移的编码：move_entity_pos 里三个位移字段是 i16，单位 1/4096 格。
+ *
+ * 和速度一样是定点数，不乘 4096 的话「掉一格」会被当成 1/4096 格，
+ * 客户端几乎看不出动静。i16 的上限只够 8 格，超过就夹住——
+ * 一次跨 8 格以上本来也不该用相对移动，那属于传送。
+ */
+public func deltaShort(v: Float64): Int64 {
+    var scaled = v * 4096.0
     if (scaled > 32767.0) {
         scaled = 32767.0
     }

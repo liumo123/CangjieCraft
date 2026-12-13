@@ -219,8 +219,11 @@ def main():
                 cnt, _ = read_varint(rest, 2)
                 counts.append(cnt)
     print(f"相邻两格挖草：新生成的物品实体 {spawns} 个，数量变化 {counts}")
-    if spawns != 1:
-        print(f"FAIL 应该只有一个实体（第二格并进第一堆），实际 {spawns}")
+    # 两格各生成一个实体，第二个飞过去之后才合并——所以这里应该看到 2 个实体，
+    # 和「数量变成 2」的那次 metadata 更新。以前是生成时就并进第一堆（只 1 个实体），
+    # 手感和原版对不上：堆叠是「吸过去」，不是凭空多一个。
+    if spawns != 2:
+        print(f"FAIL 两格应该各生成一个实体（合并靠飞过去），实际 {spawns}")
         ok = False
     if 2 not in counts:
         print("FAIL 没有收到「数量变成 2」的更新，地上没合堆")

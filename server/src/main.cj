@@ -19,7 +19,7 @@ func parsePort(s: String): Int64 {
 }
 
 func usage(): Unit {
-    log("用法: server [--port 25566] [--motd 文本] [--view 4] [--gamemode survival|creative]")
+    log("用法: server [--port 25566] [--motd 文本] [--view 4] [--gamemode survival|creative] [--item-life 秒]")
 }
 
 main(args: Array<String>): Int64 {
@@ -27,6 +27,7 @@ main(args: Array<String>): Int64 {
     var motd = "CangjieCraft dev server"
     var view: Int64 = 4
     var gamemode: Int64 = 0
+    var itemLifeMs: Int64 = 300000
     var i = 0
     while (i < args.size) {
         if (args[i] == "--port" && i + 1 < args.size) {
@@ -45,6 +46,9 @@ main(args: Array<String>): Int64 {
                 gamemode = 0
             }
             i = i + 1
+        } else if (args[i] == "--item-life" && i + 1 < args.size) {
+            itemLifeMs = parsePort(args[i + 1]) * 1000
+            i = i + 1
         } else if (args[i] == "--help" || args[i] == "-h") {
             usage()
             return 0
@@ -54,12 +58,13 @@ main(args: Array<String>): Int64 {
 
     let world = FlatWorld()
     let cfg = ServerConfig(motd: motd, viewDistance: view, simulationDistance: view,
-                           gamemode: gamemode)
+                           gamemode: gamemode, itemLifeMs: itemLifeMs)
     let srv = TcpServerSocket(bindAt: UInt16(port))
     srv.bind()
     log("CangjieCraft 服务端已启动，监听 0.0.0.0:${port}")
     log("  版本 1.21.1 / 协议 767，离线模式，压缩阈值 ${cfg.compressionThreshold}，模式 ${if (gamemode == 1) { "创造" } else { "生存" }}")
     log("  世界：平坦，地表 y=${world.groundY}，出生 (${world.spawnX()}, ${world.standY}, ${world.spawnZ()})")
+    log("  掉落物寿命 ${itemLifeMs} 毫秒")
 
     var connSeq: Int64 = 0
     while (true) {

@@ -179,6 +179,23 @@ public class FlatWorld {
         return AIR
     }
 
+    /**
+     * 某一列从 fromY 往下第一块实心方块的顶面 y，也就是「东西能落在这上面」。
+     *
+     * 物品重力要用：物品的碰撞箱是 0.25 高，中心到脚 0.125，
+     * 所以静止位置是「顶面 + 0.125」。扫到世界底都没有就返回 minY。
+     */
+    public func groundTopAt(x: Int64, fromY: Int64, z: Int64): Int64 {
+        var y = fromY
+        while (y >= this.minY) {
+            if (this.blockAt(x, y, z) != AIR) {
+                return y + 1
+            }
+            y = y - 1
+        }
+        return this.minY
+    }
+
     /** 改一格方块。返回改之前的 ID，方便调用方决定掉什么。 */
     public func setBlock(x: Int64, y: Int64, z: Int64, id: Int64): Int64 {
         let old = this.blockAt(x, y, z)

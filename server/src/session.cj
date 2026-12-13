@@ -17,15 +17,27 @@ import mcproto.*
 /** 掉在地上还没被捡走的物品。 */
 public class Drop {
     public let eid: Int64
-    public let x: Float64
-    public let y: Float64
-    public let z: Float64
+    /** 位置会变（重力、被吸过去），所以不能是 let。 */
+    public var x: Float64
+    public var y: Float64
+    public var z: Float64
     public let itemId: Int64
-    public let count: Int64
+    /** 合并时会变大，所以是可变的。 */
+    public var count: Int64
     public let spawnedAt: Int64
+    /** 速度，单位「方块 / tick」。向下为负。 */
+    public var vx: Float64
+    public var vy: Float64
+    public var vz: Float64
+    /** 已经踩到地面。落地后不再算重力，只等被捡或被吸。 */
+    public var landed: Bool
+    /** 正在飞向的同类实体 id，-1 表示没有。合并靠它做动画，不是瞬间改数量。 */
+    public var attractTo: Int64
 
     public init(eid: Int64, x: Float64, y: Float64, z: Float64,
-                itemId: Int64, count: Int64, spawnedAt: Int64) {
+                itemId: Int64, count: Int64, spawnedAt: Int64,
+                vx!: Float64 = 0.0, vy!: Float64 = 0.0, vz!: Float64 = 0.0,
+                landed!: Bool = false, attractTo!: Int64 = -1) {
         this.eid = eid
         this.x = x
         this.y = y
@@ -33,6 +45,11 @@ public class Drop {
         this.itemId = itemId
         this.count = count
         this.spawnedAt = spawnedAt
+        this.vx = vx
+        this.vy = vy
+        this.vz = vz
+        this.landed = landed
+        this.attractTo = attractTo
     }
 }
 
@@ -44,16 +61,20 @@ public class ServerConfig {
     public let compressionThreshold: Int64
     /** 0 生存、1 创造，与协议里的 gamemode 取值一致。 */
     public let gamemode: Int64
+    /** 掉落物在地上活多久（毫秒）。原版是 6000 tick = 5 分钟，测试时调小才等得起。 */
+    public let itemLifeMs: Int64
 
     public init(motd!: String = "CangjieCraft dev server", maxPlayers!: Int64 = 8,
                 viewDistance!: Int64 = 4, simulationDistance!: Int64 = 4,
-                compressionThreshold!: Int64 = 256, gamemode!: Int64 = 0) {
+                compressionThreshold!: Int64 = 256, gamemode!: Int64 = 0,
+                itemLifeMs!: Int64 = 300000) {
         this.motd = motd
         this.maxPlayers = maxPlayers
         this.viewDistance = viewDistance
         this.simulationDistance = simulationDistance
         this.compressionThreshold = compressionThreshold
         this.gamemode = gamemode
+        this.itemLifeMs = itemLifeMs
     }
 }
 
@@ -87,6 +108,10 @@ public class Session {
     var drops: Array<Drop>
     /** 掉落物实体 id 的序号，从 100000 起，避开玩家和原版实体的 id。 */
     var itemSeq: Int64
+    /** 上一次跑物品物理的时间。按真实时间节拍走，不按包数走。 */
+    var lastItemTickAt: Int64
+    /** 上一次虚空扣血的时间。原版每 10 tick 扣一次，不能每个包都扣。 */
+    var lastVoidHitAt: Int64
     /** 背包 36 格：0..8 是快捷栏，9..35 是主背包。0 表示空。 */
     var inv: Array<Int64>
     /** 每格的堆叠数量，与 inv 一一对应。放方块要扣数量，所以必须单独记。 */
@@ -130,6 +155,8 @@ public class Session {
         this.playTicks = 0
         this.drops = Array<Drop>()
         this.itemSeq = 0
+        this.lastItemTickAt = 0
+        this.lastVoidHitAt = 0
         this.inv = Array<Int64>(36, repeat: 0)
         this.invCount = Array<Int64>(36, repeat: 0)
         this.heldSlot = 0
@@ -691,17 +718,19 @@ public class Session {
     }
 
     /**
-     * 生成一个掉落物实体，能并进地上的同类堆就并。
+     * 生成一个掉落物实体。
      *
-     * 合堆这一步是可选的，但少了它，挖一片草就会看到地上躺着一格一格的泥土，
-     * 捡起来虽然会堆到 64，看上去仍然像「原版坏了」。合并时不用重新 spawn，
-     * 只要把同一个实体 id 的物品数量改成新值——客户端收到 entity_metadata 就会更新那一格。
+     * 附近有同类堆就不直接改它的数量，而是给新实体一个朝它飞的速度、记下 attractTo，
+     * 由 tickItems 走到跟前再合。原版的合堆看起来是「吸过去」，一生成就把数量跳到 64
+     * 是硬的——数字对了，动作没有。
      *
-     * 速度单位是 1/8000 方块每 tick，直接写浮点数不行（那是 i32 的定点数思路）。
+     * spawn_entity 里的速度单位是 1/8000 方块每 tick（i16 定点数），
+     * 这里传的是「方块 / tick」，由 velocityShort 换算。
      */
     private func spawnItem(x: Float64, y: Float64, z: Float64,
                            itemId: Int64, count: Int64,
                            vx: Float64, vy: Float64, vz: Float64): Unit {
+        var attract: Int64 = -1
         for (d in this.drops) {
             if (d.itemId != itemId || d.count + count > 64) {
                 continue
@@ -709,11 +738,10 @@ public class Session {
             let dx = d.x - x
             let dy = d.y - y
             let dz = d.z - z
-            if (dx * dx + dy * dy + dz * dz > 4.0) {
-                continue
+            if (dx * dx + dy * dy + dz * dz < 4.0) {
+                attract = d.eid
+                break
             }
-            this.mergeDrop(d, count)
-            return
         }
 
         this.itemSeq = this.itemSeq + 1
@@ -741,24 +769,149 @@ public class Session {
         for (d in this.drops) {
             aged.add(d)
         }
-        aged.add(Drop(eid, x, y, z, itemId, count, this.elapsedMs()))
+        aged.add(Drop(eid, x, y, z, itemId, count, this.elapsedMs(),
+                      vx: vx, vy: vy, vz: vz, attractTo: attract))
         this.drops = aged.toArray()
     }
 
     /** 把一个已经在的掉落物加数量，并通知客户端。 */
     private func mergeDrop(target: Drop, add: Int64): Unit {
-        let grown = Drop(target.eid, target.x, target.y, target.z, target.itemId,
-                         target.count + add, target.spawnedAt)
-        let next = ArrayList<Drop>()
+        target.count = target.count + add
+        this.sendItemMetadata(target.eid, target.itemId, target.count)
+    }
+
+    private func findDrop(eid: Int64): ?Drop {
         for (d in this.drops) {
-            if (d.eid == target.eid) {
-                next.add(grown)
-            } else {
-                next.add(d)
+            if (d.eid == eid) {
+                return d
             }
         }
-        this.drops = next.toArray()
-        this.sendItemMetadata(target.eid, target.itemId, grown.count)
+        return None
+    }
+
+    private func destroyEntity(eid: Int64): Unit {
+        let de = ByteSink(capacity: 8)
+        de.writeVarInt(1)
+        de.writeVarInt(eid)
+        this.conn.writePacket(ID_PLAY_ENTITY_DESTROY, de)
+    }
+
+    /**
+     * 挪一格并告诉客户端。
+     *
+     * 用 move_entity_pos（相对位移）而不是 teleport：客户端会对相对位移做插值，
+     * 看起来是滑下去、飘过去；teleport 是瞬移，一格一格跳。
+     */
+    private func moveDrop(d: Drop, dx: Float64, dy: Float64, dz: Float64): Unit {
+        d.x = d.x + dx
+        d.y = d.y + dy
+        d.z = d.z + dz
+        let s = ByteSink(capacity: 16)
+        s.writeVarInt(d.eid)
+        s.writeUShort(deltaShort(dx))
+        s.writeUShort(deltaShort(dy))
+        s.writeUShort(deltaShort(dz))
+        s.writeBool(d.landed)
+        this.conn.writePacket(ID_PLAY_MOVE_ENTITY_POS, s)
+    }
+
+    /**
+     * 物品物理的节拍器：按真实时间每 50ms 跑一步，最多补 4 步。
+     *
+     * 不能按「收到一个包跑一步」——客户端每个 tick 会发位置包 + 视角包，
+     * 一 tick 跑两步物理就整体加速一倍（虚空扣血也是这么变成秒杀的）。
+     */
+    private func tickItems(): Unit {
+        let now = this.elapsedMs()
+        if (this.drops.size == 0) {
+            this.lastItemTickAt = now
+            return
+        }
+        var steps = (now - this.lastItemTickAt) / 50
+        if (steps <= 0) {
+            return
+        }
+        if (steps > 4) {
+            steps = 4
+        }
+        this.lastItemTickAt = now
+        var i = 0
+        while (i < steps) {
+            this.stepItems(now)
+            i = i + 1
+        }
+    }
+
+    /**
+     * 一步物品物理。
+     *
+     * 三件事：寿命到了就消失、被吸的往目标飞（到了就合）、没落地的受重力下落。
+     * 重力 -0.04 格/tick、空气阻力 0.98 照原版；物品碰撞箱 0.25 高，
+     * 所以静止位置是「地面方块顶面 + 0.125」。
+     */
+    private func stepItems(now: Int64): Unit {
+        let keep = ArrayList<Drop>()
+        for (d in this.drops) {
+            // 5 分钟 = 6000 tick，原版的 despawn 时间
+            if (now - d.spawnedAt > this.cfg.itemLifeMs) {
+                log("[${this.peer}] 掉落物 ${d.eid}（物品 ${d.itemId}）到寿命，消失")
+                this.destroyEntity(d.eid)
+                continue
+            }
+
+            if (d.attractTo >= 0) {
+                match (this.findDrop(d.attractTo)) {
+                    case Some(target) =>
+                        let tx = target.x - d.x
+                        let ty = target.y - d.y
+                        let tz = target.z - d.z
+                        let dist2 = tx * tx + ty * ty + tz * tz
+                        if (dist2 < 0.36) {
+                            this.mergeDrop(target, d.count)
+                            this.destroyEntity(d.eid)
+                            continue
+                        }
+                        let dist = sqrt(dist2)
+                        let k = 0.25 / dist
+                        this.moveDrop(d, tx * k, ty * k, tz * k)
+                        keep.add(d)
+                        continue
+                    case None =>
+                        d.attractTo = -1
+                }
+            }
+
+            if (d.landed) {
+                // 脚下的方块被挖掉了就该重新掉：只查它自己那一列
+                let bx = Int64(floor(d.x))
+                let bz = Int64(floor(d.z))
+                let top = this.world.groundTopAt(bx, Int64(floor(d.y)), bz)
+                if (d.y - (Float64(top) + 0.125) > 0.02) {
+                    d.landed = false
+                }
+                keep.add(d)
+                continue
+            }
+
+            d.vy = (d.vy - 0.04) * 0.98
+            d.vx = d.vx * 0.98
+            d.vz = d.vz * 0.98
+            let bx = Int64(floor(d.x + d.vx))
+            let bz = Int64(floor(d.z + d.vz))
+            var ny = d.y + d.vy
+            let top = this.world.groundTopAt(bx, Int64(floor(d.y)), bz)
+            let rest = Float64(top) + 0.125
+            if (ny <= rest) {
+                ny = rest
+                d.vy = 0.0
+                d.vx = 0.0
+                d.vz = 0.0
+                d.landed = true
+            }
+            this.moveDrop(d, d.vx, ny - d.y, d.vz)
+            keep.add(d)
+        }
+        this.drops = keep.toArray()
     }
 
     /**
@@ -804,12 +957,16 @@ public class Session {
 
         let yawRad = Float64(this.yaw) * 3.14159265358979323846 / 180.0
         let pitchRad = Float64(this.pitch) * 3.14159265358979323846 / 180.0
+        // 速度单位是「方块 / tick」，不是每帧位移。6.0 是 120 格/秒，纯属乱飞；
+        // 原版丢出去大约落在身前两三格，0.3 配 0.98 的阻力正好。
         let cp = cos(pitchRad)
-        let vx = -sin(yawRad) * cp * 6.0
-        let vz = cos(yawRad) * cp * 6.0
-        let vy = -sin(pitchRad) * 6.0 + 1.0
+        let dirX = -sin(yawRad) * cp
+        let dirZ = cos(yawRad) * cp
+        let vx = dirX * 0.3
+        let vz = dirZ * 0.3
+        let vy = -sin(pitchRad) * 0.3 + 0.1
 
-        this.spawnItem(this.posX + vx * 0.05, this.posY + 1.3, this.posZ + vz * 0.05,
+        this.spawnItem(this.posX + dirX * 0.3, this.posY + 1.3, this.posZ + dirZ * 0.3,
                        itemId, n, vx, vy, vz)
 
         this.invCount[slot] = this.invCount[slot] - n
@@ -909,11 +1066,7 @@ public class Session {
             c.writeVarInt(this.entityId)
             c.writeVarInt(d.count)
             this.conn.writePacket(ID_PLAY_COLLECT, c)
-
-            let de = ByteSink(capacity: 8)
-            de.writeVarInt(1)
-            de.writeVarInt(d.eid)
-            this.conn.writePacket(ID_PLAY_ENTITY_DESTROY, de)
+            this.destroyEntity(d.eid)
 
             // 先往已有的同类堆里塞，塞不下再找空格。
             // 不做这一步也能玩，只是挖一片草地会看到快捷栏被一格一格啃干净。
@@ -967,7 +1120,13 @@ public class Session {
         // 但绝不能不死。
         if (this.posY < Float64(this.world.minY)) {
             this.lastY = this.posY
-            this.damage(4.0, "掉进虚空")
+            // 原版是每 10 tick（0.5 秒）扣 4 点。按包扣就成了秒杀：
+            // 客户端一个 tick 会发位置包和视角包，20 点血五个包就没了。
+            let now = this.elapsedMs()
+            if (now - this.lastVoidHitAt >= 500) {
+                this.lastVoidHitAt = now
+                this.damage(4.0, "掉进虚空")
+            }
             return
         }
         // 一次报里掉超过 8 格不可能是真的坠落：客户端每 tick 都报坐标，
@@ -1247,6 +1406,7 @@ public class Session {
                 this.sendKeepAlive()
             }
             this.pickupItems()
+            this.tickItems()
         }
     }
 }
