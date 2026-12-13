@@ -108,10 +108,18 @@ def main() -> int:
             if not ok:
                 bad += 1
 
+        # 一套配置包 = 11 张注册表 + brand + feature flags + tags。
+        # 少一张真客户端不一定当场断，但会等到用的时候才炸，所以这里数一下。
+        cfg_packets = out.count("CONFIG registry_data") + out.count("CONFIG tags")
+        for name, ok in [("配置包数量（>=12）", cfg_packets >= 12)]:
+            print(f"    {'ok ' if ok else 'FAIL'} {name}（实际 {cfg_packets}）")
+            if not ok:
+                bad += 1
+
         # 服务端侧也要有对应的痕迹，不然「客户端过了」可能只是假象
         server_log = log_path.read_text(encoding="utf-8", errors="replace")
         for name, needle in [("服务端进 Play", "进入 Play"),
-                             ("服务端发区块", "已发送 25 个区块")]:
+                             ("服务端发区块", "已发送 81 个区块")]:
             ok = needle in server_log
             print(f"    {'ok ' if ok else 'FAIL'} {name}（服务端侧）")
             if not ok:

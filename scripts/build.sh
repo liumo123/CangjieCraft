@@ -63,7 +63,7 @@ cjc --import-path "$ROOT/mcproto/build" \
     "$ROOT/server/src/main.cj" \
     "$ROOT/server/src/log.cj" \
     "$ROOT/server/src/packets.cj" \
-    "$ROOT/server/src/registry.cj" \
+    "$ROOT/server/src/config_data.cj" \
     "$ROOT/server/src/session.cj" \
     "$ROOT/server/src/world.cj"
 echo "      ok: server/build/server.exe"

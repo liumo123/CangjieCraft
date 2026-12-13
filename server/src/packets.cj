@@ -24,10 +24,12 @@ public let ID_LOGIN_START: Int64 = 0x00
 public let ID_LOGIN_ACK: Int64 = 0x03
 
 // —— 配置（S->C）——
+public let ID_CONFIG_CUSTOM_PAYLOAD: Int64 = 0x01
 public let ID_CONFIG_DISCONNECT: Int64 = 0x02
 public let ID_CONFIG_FINISH: Int64 = 0x03
 public let ID_CONFIG_KEEP_ALIVE: Int64 = 0x04
 public let ID_CONFIG_REGISTRY: Int64 = 0x07
+public let ID_CONFIG_FEATURE_FLAGS: Int64 = 0x0c
 public let ID_CONFIG_TAGS: Int64 = 0x0d
 public let ID_CONFIG_KNOWN_PACKS: Int64 = 0x0e
 // —— 配置（C->S）——
@@ -61,8 +63,3 @@ public let ID_PLAY_SET_LOOK: Int64 = 0x1c
 public let ID_PLAY_SET_FLYING: Int64 = 0x1d
 public let ID_PLAY_CLIENT_COMMAND: Int64 = 0x09
 public let ID_PLAY_SETTINGS: Int64 = 0x0a
-
-/** Packed Position：x 占高 26 位，z 占中间 26 位，y 占低 12 位。 */
-public func packPosition(x: Int64, y: Int64, z: Int64): Int64 {
-    return ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)
-}

@@ -58,7 +58,7 @@ public class FlatWorld {
     private func writeSection(sink: ByteSink, index: Int64): Unit {
         if (index != 0) {
             // 空气段：bits=0、调色板 [air]、数据长度 0
-            writeChunkSection(sink, 0, 0, [AIR], [], 0, [0], [])
+            writeChunkSection(sink, 0, 0, [AIR], [], 0, [39], [])
             return
         }
 
@@ -85,7 +85,10 @@ public class FlatWorld {
                 }
             }
         }
-        writeChunkSection(sink, nonAir, 4, [AIR, STONE, GRASS_BLOCK], values, 0, [0], [])
+        // 生物群系走单值容器：全表的 plains 是第 39 项（表内按名字排，
+        // badlands 0、bamboo_jungle 1，一路数到 plains）。填 0 会变成恶地，
+        // 天空与雾的颜色跟着变，虽然不影响站立，但一眼能看出来是错的。
+        writeChunkSection(sink, nonAir, 4, [AIR, STONE, GRASS_BLOCK], values, 0, [39], [])
     }
 
     /**

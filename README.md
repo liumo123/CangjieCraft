@@ -120,9 +120,9 @@ mcproto/          协议核心（零平台依赖，PC 与鸿蒙共用）
 server/           仓颉 MC 服务端（M2）            [进行中]
   src/main.cj       监听与连接分发
   src/session.cj    状态机：握手 / 登录 / 配置 / 游玩
-  src/registry.cj   Configuration 阶段下发的注册表
+  src/config_data.cj 要发的包（抓包回放，生成文件）
   src/world.cj      平坦地形区块 + 光照
-  src/packets.cj    1.21.1 包 ID 与常用包构造
+  src/packets.cj    1.21.1 包 ID 表
 client/           鸿蒙轻客户端                    [M4/P2]
 tools/mcping/     协议探活 CLI                    [已交付]
 tools/zlibcheck/  inflate 验证器                  [已交付]
@@ -131,6 +131,7 @@ tools/chunkcheck/ 区块容器验证器                  [已交付]
 tools/mcjoin/     登录流程探针（到 Play + 区块）    [已交付]
 tools/hashcheck/  摘要与离线 UUID 验证器          [已交付]
 tools/regdump/    注册表数据解码器                [已交付]
+tools/genconfig/  抓包 → 仓颉源码的生成器          [已交付]
 tools/ref/        Python 参照实现                 [已交付]
 tests/            mock 服务端 + 九套测试
 scripts/          build.sh
@@ -164,9 +165,9 @@ bash scripts/build.sh
 
 - 服务器列表：MOTD、协议号、延迟（Pong）
 - 离线登录 + 压缩（阈值 256）
-- Configuration：下发 dimension_type / worldgen/biome / chat_type 三张注册表
-- Play：Join Game、玩家列表、5×5 区块（平坦地形，石头 4 层 + 草 1 层）、
-  天空光给满、初始位置、5 秒一次心跳
+- Configuration：11 张注册表 + Feature Flags + Update Tags，全量照 Paper 回放
+- Play：Join Game、玩家列表、9×9 区块（平坦地形，石头 4 层 + 草 1 层）、
+  天空光给满、初始位置、Game Event 关卡加载完成、5 秒一次心跳
 
 自测不用开游戏：
 

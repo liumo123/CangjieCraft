@@ -20,7 +20,7 @@ public class ServerConfig {
     public let compressionThreshold: Int64
 
     public init(motd!: String = "CangjieCraft dev server", maxPlayers!: Int64 = 8,
-                viewDistance!: Int64 = 2, simulationDistance!: Int64 = 2,
+                viewDistance!: Int64 = 4, simulationDistance!: Int64 = 4,
                 compressionThreshold!: Int64 = 256) {
         this.motd = motd
         this.maxPlayers = maxPlayers
@@ -232,35 +232,57 @@ public class Session {
         }
     }
 
+    /**
+     * 把配置阶段的数据一次性发完。
+     *
+     * 内容来自 Paper 的抓包（见 config_data.cj）：封包 brand、feature flags、
+     * 12 张注册表、Update Tags。真客户端缺注册表不一定会当场断线，但会在后面
+     * 用到时才炸（开背包、受伤、看附魔），所以宁可一次发全。
+     */
     private func sendRegistries(): Unit {
-        let packs = registryPackets()
-        for ((name, body) in packs) {
+        let packs = configPackets()
+        var totalBytes: Int64 = 0
+        for ((id, body) in packs) {
             let s = ByteSink(capacity: body.size + 8)
             s.writeRaw(body)
-            this.conn.writePacket(ID_CONFIG_REGISTRY, s)
-            log("[${this.peer}] 发送注册表 ${name} ${body.size} 字节")
+            this.conn.writePacket(id, s)
+            totalBytes = totalBytes + Int64(body.size)
         }
+        log("[${this.peer}] 配置包 ${packs.size} 个，共 ${totalBytes} 字节")
         this.conn.writeEmpty(ID_CONFIG_FINISH)
     }
 
     /**
      * 进入 Play 的第一批包。
      *
-     * 顺序有讲究：先 Login（客户端才知道自己在哪个世界），再区块，最后才告诉它
-     * 「你在坐标 X」。位置包一旦发出，客户端就开始物理模拟，此时脚下没有区块就会掉进虚空。
+     * 顺序照 Paper 抄。五个包必须自己造（进服、位置、聊天、玩家列表、区块），
+     * 其余从抓包回放。最容易出事的是 Game Event 里那条「关卡加载完成」：
+     * 客户端收不到它就一直卡在「加载地形中」，不管区块发了多少。
      */
     private func doPlay(): Unit {
+        let packs = playPackets()
+
         this.sendJoinGame()
-        this.sendPlayerInfo()
-        this.sendPlaySettings()
-        this.sendChunks()
+        this.replay(packs, 0, 26)   // difficulty / abilities / held item / recipes / entity event
         this.sendPosition()
-        this.sendSpawnPosition()
-        this.sendTime()
-        this.sendHeldItem()
+        this.replay(packs, 26, 28)  // server data
+        this.sendPlayerInfo()
+        this.replay(packs, 29, 48)  // view / time / spawn / game event / 背包 / 命令 / 属性 / 血量
+        this.sendChunks()
 
         log("[${this.peer}] 已进入世界，等待客户端走动")
         this.playLoop()
+    }
+
+    /** 把抓包里 [from, until) 区间的包按序发出去。 */
+    private func replay(packs: Array<(Int64, Int64, Array<UInt8>)>, from: Int64, until: Int64): Unit {
+        for ((seq, id, body) in packs) {
+            if (seq >= from && seq < until) {
+                let s = ByteSink(capacity: body.size + 8)
+                s.writeRaw(body)
+                this.conn.writePacket(id, s)
+            }
+        }
     }
 
     private func sendJoinGame(): Unit {
@@ -313,15 +335,6 @@ public class Session {
         this.conn.writePacket(ID_PLAY_ENTITY_STATUS, es)
     }
 
-    private func sendPlaySettings(): Unit {
-        let vd = ByteSink(capacity: 8)
-        vd.writeVarInt(this.cfg.viewDistance)
-        this.conn.writePacket(ID_PLAY_VIEW_DISTANCE, vd)
-
-        let sd = ByteSink(capacity: 8)
-        sd.writeVarInt(this.cfg.simulationDistance)
-        this.conn.writePacket(ID_PLAY_SIMULATION_DISTANCE, sd)
-    }
 
     /** 玩家所在区块及其周围一圈圈发出去。 */
     private func sendChunks(): Unit {
@@ -363,25 +376,8 @@ public class Session {
         this.teleportId = this.teleportId + 1
     }
 
-    private func sendSpawnPosition(): Unit {
-        let s = ByteSink(capacity: 16)
-        s.writeLong(packPosition(0, this.world.groundY + 1, 0))
-        s.writeFloat(0.0) // angle
-        this.conn.writePacket(ID_PLAY_SPAWN_POSITION, s)
-    }
 
-    private func sendTime(): Unit {
-        let s = ByteSink(capacity: 16)
-        s.writeLong(0)     // world age
-        s.writeLong(6000)  // time of day：正午
-        this.conn.writePacket(ID_PLAY_UPDATE_TIME, s)
-    }
 
-    private func sendHeldItem(): Unit {
-        let s = ByteSink(capacity: 4)
-        s.writeByte(0u8)
-        this.conn.writePacket(ID_PLAY_HELD_ITEM, s)
-    }
 
     private func sendKeepAlive(): Unit {
         this.keepAliveId = this.keepAliveId + 1

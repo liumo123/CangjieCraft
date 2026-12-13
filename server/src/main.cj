@@ -19,13 +19,13 @@ func parsePort(s: String): Int64 {
 }
 
 func usage(): Unit {
-    log("用法: server [--port 25566] [--motd 文本] [--view 2]")
+    log("用法: server [--port 25566] [--motd 文本] [--view 4]")
 }
 
 main(args: Array<String>): Int64 {
     var port: Int64 = 25566
     var motd = "CangjieCraft dev server"
-    var view: Int64 = 2
+    var view: Int64 = 4
     var i = 0
     while (i < args.size) {
         if (args[i] == "--port" && i + 1 < args.size) {
